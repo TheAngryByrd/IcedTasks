@@ -24,6 +24,13 @@ type Trampoline internal (owner: Owner) =
         | ResumptionOwned _ -> 1
         | StartOwned -> 0
 
+    // The isolation levels that have no trampoline yet. An untrusted inline resumption opens a level,
+    // and each level counts its MoveNext frames. The innermost level gets its own trampoline only when
+    // it bounces. So an isolation that does not bounce does not allocate. The array grows once and is
+    // used again.
+    let mutable levels: int array = Array.Empty<int>()
+    let mutable levelCount = 0
+
     /// The trampoline of this thread, if it has one.
     static member internal OnThread =
         match box Trampoline.onThread with
@@ -68,28 +75,81 @@ type Trampoline internal (owner: Owner) =
         member this.OnCompleted continuation = this.Enqueue continuation
         member this.UnsafeOnCompleted continuation = this.Enqueue continuation
 
-    /// Enters a MoveNext frame. Only a trampoline that a resumption owns counts its frames.
+    /// Opens an isolation level for an untrusted resumption. Its first frame is the resumption itself.
+    member internal _.OpenLevel() =
+        if levelCount = levels.Length then
+            Array.Resize(
+                &levels,
+                max
+                    4
+                    (levels.Length
+                     * 2)
+            )
+
+        levels[levelCount] <- 1
+
+        levelCount <-
+            levelCount
+            + 1
+
+    /// Gives the innermost open level a trampoline of its own and installs it. The new trampoline owns
+    /// the frames of that level, so it drains when the resumption that opened the level leaves. Call
+    /// this only immediately before a bounce, so that the bounce goes to the new trampoline.
+    member internal this.IsolateLevel() =
+        if levelCount > 0 then
+            levelCount <-
+                levelCount
+                - 1
+
+            let isolated = Trampoline(ResumptionOwned this)
+            isolated.SetFrames levels[levelCount]
+            Trampoline.Install isolated
+
+    member private _.SetFrames(count: int) = frames <- count
+
+    /// Enters a MoveNext frame. An open level counts it. Otherwise, only a trampoline that a resumption
+    /// owns counts its frames.
     member internal _.EnterFrame() =
-        match owner with
-        | ResumptionOwned _ -> frames <- frames + 1
-        | StartOwned -> ()
+        if levelCount > 0 then
+            levels[levelCount
+                   - 1] <-
+                levels[levelCount
+                       - 1]
+                + 1
+        else
+            match owner with
+            | ResumptionOwned _ -> frames <- frames + 1
+            | StartOwned -> ()
 
-    /// Leaves a MoveNext frame. When the resumption that created this trampoline leaves, drain what it
-    /// bounced, then give the thread back to the trampoline that ran before.
+    /// Leaves a MoveNext frame. A level closes when its last frame leaves. When the resumption that
+    /// created this trampoline leaves, drain what it bounced, then give the thread back to the
+    /// trampoline that ran before.
     member internal this.ExitFrame() =
-        match owner with
-        | StartOwned -> ()
-        | ResumptionOwned previous ->
-            frames <- frames - 1
+        if levelCount > 0 then
+            let top =
+                levelCount
+                - 1
 
-            if frames = 0 then
-                frames <- 1
+            levels[top] <-
+                levels[top]
+                - 1
 
-                try
-                    this.Drain()
-                finally
-                    frames <- 0
-                    Trampoline.Install previous
+            if levels[top] = 0 then
+                levelCount <- top
+        else
+            match owner with
+            | StartOwned -> ()
+            | ResumptionOwned previous ->
+                frames <- frames - 1
+
+                if frames = 0 then
+                    frames <- 1
+
+                    try
+                        this.Drain()
+                    finally
+                        frames <- 0
+                        Trampoline.Install previous
 
 /// The owner of a trampoline. The owner drains it.
 and [<Struct; NoEquality; NoComparison>] internal Owner =
@@ -132,9 +192,17 @@ module Trampoline =
 
     /// Bounce only when an owner drains this trampoline further up the stack, and only when the stack
     /// runs low. A bounce at any other depth could change code that works without one.
-    let shouldBounce (trampoline: Trampoline) =
-        trampoline.Running
-        && not (hasSufficientStack ())
+    /// When it is true, the caller must bounce at once. So an open isolation level gets its own trampoline
+    /// here, and the bounce goes to that trampoline (`current ()`), not to the enclosing one.
+    let bounceNow (trampoline: Trampoline) =
+        if
+            trampoline.Running
+            && not (hasSufficientStack ())
+        then
+            trampoline.IsolateLevel()
+            true
+        else
+            false
 
     /// The check before a nested start sets its result or exception. Setting it runs the awaiting
     /// parent inline. On .NET Framework, continuations run inline with no stack guard, so a chain of
@@ -144,10 +212,11 @@ module Trampoline =
     /// also bounce where the stack is sufficient.
     let shouldBounceCompletion (trampoline: Trampoline) =
 #if NETSTANDARD2_0
+        // A trampoline that is not running has no open level.
         not trampoline.Running
-        || not (hasSufficientStack ())
+        || bounceNow trampoline
 #else
-        shouldBounce trampoline
+        bounceNow trampoline
 #endif
 
     /// Marks the next resumption on this thread as one that IcedTasks itself causes: the completion of a
@@ -170,7 +239,8 @@ module Trampoline =
     /// Called when a state machine resumes after an await. Other code, for example
     /// TaskCompletionSource.SetResult, can resume an awaiting state machine inline while a trampoline runs
     /// further up the stack. That code can then block on the resumed task, and the drain that would complete
-    /// it never runs. So such a resumption owns a fresh trampoline until its MoveNext returns.
+    /// it never runs. So such a resumption opens an isolation level. If the level bounces, it gets a fresh
+    /// trampoline that it owns until its MoveNext returns (see bounceNow).
     let resumed () =
         match Trampoline.OnThread with
         | ValueNone -> ()
@@ -182,7 +252,7 @@ module Trampoline =
                 not trusted
                 && trampoline.Running
             then
-                Trampoline.Install(Trampoline(ResumptionOwned trampoline))
+                trampoline.OpenLevel()
             else
                 trampoline.EnterFrame()
 
@@ -345,7 +415,7 @@ type TrampolinedResumptionInfo<'Data>(initial: ResumptionFunc<'Data>) =
                 bounceAllowed <- Trampoline.started ()
 
                 bounceAllowed
-                && Trampoline.shouldBounce (Trampoline.current ())
+                && Trampoline.bounceNow (Trampoline.current ())
 
         try
             if bounce then this.Await(&sm, Trampoline.current ())
@@ -372,13 +442,13 @@ module TrampolinedCode =
             __stack_yield_fin
         )
 
-    /// Bounces when `shouldBounce` says so.
+    /// Bounces when `bounceNow` says so.
     let inline bounceWhen
-        ([<InlineIfLambda>] shouldBounce: Trampoline -> bool)
+        ([<InlineIfLambda>] bounceNow: Trampoline -> bool)
         (await: ResumableCode<'Data, unit>)
         : ResumableCode<'Data, unit> =
         ResumableCode<'Data, unit>(fun sm ->
-            if shouldBounce (Trampoline.current ()) then
+            if bounceNow (Trampoline.current ()) then
                 let __stack_yield_fin = yieldForAwait().Invoke(&sm)
 
                 if not __stack_yield_fin then
@@ -391,7 +461,7 @@ module TrampolinedCode =
         )
 
     let inline yieldOnBindLimit (await: ResumableCode<'Data, unit>) =
-        bounceWhen Trampoline.shouldBounce await
+        bounceWhen Trampoline.bounceNow await
 
     let inline yieldOnCompletionLimit (await: ResumableCode<'Data, unit>) =
         bounceWhen Trampoline.shouldBounceCompletion await

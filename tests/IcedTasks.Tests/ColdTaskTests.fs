@@ -1342,6 +1342,54 @@ module ColdTaskTests =
                 let root: Task<int> = (foo 100) ()
                 let result = root.GetAwaiter().GetResult()
                 Expect.equal result 42 "Immediate start recursion should complete without hanging"
+            testCase "An inline resumption that bounces does not block the resuming code"
+            <| fun () ->
+                // SetResult resumes the waiter inline, while the trampoline of the outer start runs. The
+                // waiter then recurses deep enough to bounce. If the bounces go to the outer trampoline,
+                // only the end of the outer start drains them, so the blocking GetResult never returns.
+                // When the stack is low, the TPL can also run a continuation on the thread pool, so the
+                // test does not require that the waiter finishes before SetResult returns.
+                let rec loop (n: int) : ColdTask<int> =
+                    coldTask {
+                        if n = 0 then
+                            return 0
+                        else
+                            let! v = loop (n - 1)
+                            return v + 1
+                    }
+
+                let depth = 100_000
+                let mutable result = None
+
+                // A new thread has no SynchronizationContext, so the starts can bounce.
+                let thread =
+                    Threading.Thread(fun () ->
+                        let gate = TaskCompletionSource<unit>()
+
+                        let waiter =
+                            coldTask {
+                                do! gate.Task
+                                return! loop depth
+                            }
+
+                        let outer =
+                            coldTask {
+                                let pending = waiter ()
+                                gate.SetResult()
+                                return pending.GetAwaiter().GetResult()
+                            }
+
+                        result <- Some((outer ()).GetAwaiter().GetResult())
+                    )
+
+                thread.IsBackground <- true
+                thread.Start()
+
+                Expect.isTrue
+                    (thread.Join(TimeSpan.FromSeconds 30.))
+                    "The resuming code must not block"
+
+                Expect.equal result (Some depth) "The waiter must return its result"
             testCase "A shallow failure keeps each frame in its stack trace"
             <| fun () ->
                 let trace = failureTrace 6
