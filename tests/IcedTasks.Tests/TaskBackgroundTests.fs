@@ -8,7 +8,19 @@ open IcedTasks
 open IcedTasks.Polyfill.Task
 open System.Collections.Generic
 
+#if TEST_RUNTIME_ASYNC
+open IcedTasks.Polyfill.RuntimeTask
+#endif
+
 module TaskBackgroundTests =
+
+    type BackgroundTaskUnitDynamicBuilder() =
+        inherit BackgroundTaskUnitBuilder()
+
+        member _.Run(code) =
+            BackgroundTaskUnitBuilder.RunDynamic(code)
+
+    let dBackgroundTaskUnit = BackgroundTaskUnitDynamicBuilder()
 
     let builderTests =
         testList "BackgroundTaskBuilder" [
@@ -502,6 +514,71 @@ module TaskBackgroundTests =
 
             testList "For" [
 
+                testCaseAsync "for gives each element to the body in order"
+                <| async {
+                    let seen = ResizeArray<int>()
+
+                    let! actual =
+                        backgroundTask {
+                            for i in
+                                [
+                                    3
+                                    1
+                                    2
+                                ] do
+                                seen.Add i
+
+                            return seen.Count
+                        }
+                        |> Async.AwaitTask
+
+                    Expect.equal actual 3 "The body must run once for each element"
+
+                    Expect.equal
+                        (List.ofSeq seen)
+                        [
+                            3
+                            1
+                            2
+                        ]
+                        "The body must get the elements in order"
+                }
+
+                testCaseAsync "IAsyncEnumerable for gives each element to the body in order"
+                <| async {
+                    let seen = ResizeArray<int>()
+
+                    let items: IAsyncEnumerable<int> =
+                        AsyncEnumerable.AsyncEnumerable(
+                            [
+                                3
+                                1
+                                2
+                            ],
+                            Func<_, _>(cancellableValueTask { do! Task.Yield() })
+                        )
+
+                    let! actual =
+                        backgroundTask {
+                            for (i: int) in items do
+                                seen.Add i
+
+                            return seen.Count
+                        }
+                        |> Async.AwaitTask
+
+                    Expect.equal actual 3 "The body must run once for each element"
+
+                    Expect.equal
+                        (List.ofSeq seen)
+                        [
+                            3
+                            1
+                            2
+                        ]
+                        "The body must get the elements in order"
+                }
+
                 yield!
                     [
                         10
@@ -512,17 +589,20 @@ module TaskBackgroundTests =
                         testCaseAsync $"for in {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let! actual =
                                 backgroundTask {
-                                    for i in [ 1..10 ] do
+                                    for i in seq { 1..loops } do
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs loops "The body must run once for each element"
                         }
                     )
 
@@ -537,17 +617,20 @@ module TaskBackgroundTests =
                         testCaseAsync $"for to {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let! actual =
                                 backgroundTask {
                                     for i = 1 to loops do
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs loops "The body must run once for each element"
                         }
                     )
 
@@ -555,24 +638,26 @@ module TaskBackgroundTests =
                     [
                         10
                         10000
-                        1000000
                     ]
                     |> List.map (fun loops ->
                         testCaseAsync $"for bind in {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let! actual =
                                 backgroundTask {
-                                    for i in [ 1..10 ] do
+                                    for i in seq { 1..loops } do
                                         do! Task.Yield()
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs loops "The body must run once for each element"
                         }
                     )
 
@@ -586,18 +671,21 @@ module TaskBackgroundTests =
                         testCaseAsync $"for bind to {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let! actual =
                                 backgroundTask {
                                     for i = 1 to loops do
                                         do! Task.Yield()
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs loops "The body must run once for each element"
                         }
                     )
 
@@ -628,6 +716,7 @@ module TaskBackgroundTests =
                         testCaseAsync $"IAsyncEnumerable for in {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let asyncSeq: IAsyncEnumerable<_> =
                                 AsyncEnumerable.forXtoY
@@ -639,13 +728,15 @@ module TaskBackgroundTests =
                                 backgroundTask {
                                     for (i: int) in asyncSeq do
                                         do! Task.Yield()
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs (loops + 1) "The body must run once for each element"
                         }
                     )
 
@@ -871,9 +962,110 @@ module TaskBackgroundTests =
 
         ]
 
+    let disposalOutcomeTests =
+        testList "DisposeAsync outcome" [
+            AsyncDisposalOutcome.tests
+                "backgroundTask"
+                AsyncDisposalOutcome.Static
+                [
+                    AsyncDisposalOutcome.BodyCompletes
+                    AsyncDisposalOutcome.BodyThrows
+                    AsyncDisposalOutcome.BodyAwaitsCanceledTask
+                ]
+                AsyncDisposalOutcome.taskExpectation
+                (fun body cts resource ->
+                    backgroundTask {
+                        use _ = resource
+                        AsyncDisposalOutcome.runBody body cts
+
+                        if AsyncDisposalOutcome.awaitsCanceledTask body then
+                            do! AsyncDisposalOutcome.canceledTask ()
+                    }
+                    |> fun t -> t :> Task
+                )
+                (fun body cts items ->
+                    backgroundTask {
+                        for _ in items do
+                            AsyncDisposalOutcome.runBody body cts
+
+                            if AsyncDisposalOutcome.awaitsCanceledTask body then
+                                do! AsyncDisposalOutcome.canceledTask ()
+                    }
+                    |> fun t -> t :> Task
+                )
+            AsyncDisposalOutcome.tests
+                "backgroundTaskUnit"
+                AsyncDisposalOutcome.Static
+                [
+                    AsyncDisposalOutcome.BodyCompletes
+                    AsyncDisposalOutcome.BodyThrows
+                    AsyncDisposalOutcome.BodyAwaitsCanceledTask
+                ]
+                AsyncDisposalOutcome.taskExpectation
+                (fun body cts resource ->
+                    backgroundTaskUnit {
+                        use _ = resource
+                        AsyncDisposalOutcome.runBody body cts
+
+                        if AsyncDisposalOutcome.awaitsCanceledTask body then
+                            do! AsyncDisposalOutcome.canceledTask ()
+                    }
+
+                )
+                (fun body cts items ->
+                    backgroundTaskUnit {
+                        for _ in items do
+                            AsyncDisposalOutcome.runBody body cts
+
+                            if AsyncDisposalOutcome.awaitsCanceledTask body then
+                                do! AsyncDisposalOutcome.canceledTask ()
+                    }
+
+                )
+            AsyncDisposalOutcome.tests
+                "backgroundTaskUnit"
+                AsyncDisposalOutcome.Dynamic
+                [
+                    AsyncDisposalOutcome.BodyCompletes
+                    AsyncDisposalOutcome.BodyThrows
+                    AsyncDisposalOutcome.BodyAwaitsCanceledTask
+                ]
+                AsyncDisposalOutcome.taskExpectation
+                (fun body cts resource ->
+                    dBackgroundTaskUnit {
+                        use _ = resource
+                        AsyncDisposalOutcome.runBody body cts
+
+                        if AsyncDisposalOutcome.awaitsCanceledTask body then
+                            do! AsyncDisposalOutcome.canceledTask ()
+                    }
+
+                )
+                (fun body cts items ->
+                    dBackgroundTaskUnit {
+                        for _ in items do
+                            AsyncDisposalOutcome.runBody body cts
+
+                            if AsyncDisposalOutcome.awaitsCanceledTask body then
+                                do! AsyncDisposalOutcome.canceledTask ()
+                    }
+
+                )
+        ]
+
     [<Tests>]
     let tests =
         testList "IcedTasks.Polyfill.Task.BackgroundTask" [
             builderTests
+            disposalOutcomeTests
+            testList "Dynamic path" [
+                testCase "backgroundTaskUnit completes when the body completes synchronously"
+                <| fun () ->
+                    Expect.isTrue
+                        (Task
+                            .Run(fun () -> dBackgroundTaskUnit { () })
+                            .Wait(TimeSpan.FromSeconds 10.))
+                        "The task must complete"
+            ]
             syncContextTests
         ]

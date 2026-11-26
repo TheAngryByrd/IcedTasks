@@ -1,8 +1,5 @@
-namespace IcedTasks.CancellableTaskBase
+namespace IcedTasks
 
-open IcedTasks
-open IcedTasks.Nullness
-open IcedTasks.TaskLike
 
 /// Contains methods to build Tasks using the F# computation expression syntax
 [<AutoOpen>]
@@ -264,9 +261,9 @@ module CancellableTaskBase =
                             let result = Awaiter.GetResult awaiter
                             (continuation result).Invoke(&sm)
                         else
-                            let mutable awaiter = awaiter :> ICriticalNotifyCompletion
+                            let mutable awaiter = awaiter
 
-                            MethodBuilder.AwaitUnsafeOnCompleted(
+                            MethodBuilder.AwaitUnsafeOnCompletedTyped<_, 'TOverall, _, _>(
                                 &sm.Data.MethodBuilder,
                                 &awaiter,
                                 &sm
@@ -443,9 +440,9 @@ module CancellableTaskBase =
                             let result = Awaiter.GetResult awaiter
                             (continuation result).Invoke(&sm)
                         else
-                            let mutable awaiter = awaiter :> ICriticalNotifyCompletion
+                            let mutable awaiter = awaiter
 
-                            MethodBuilder.AwaitUnsafeOnCompleted(
+                            MethodBuilder.AwaitUnsafeOnCompletedTyped<_, 'TOverall, _, _>(
                                 &sm.Data.MethodBuilder,
                                 &awaiter,
                                 &sm
@@ -502,9 +499,9 @@ module CancellableTaskBase =
                             let result = Awaiter.GetResult awaiter
                             (continuation result).Invoke(&sm)
                         else
-                            let mutable awaiter = awaiter :> ICriticalNotifyCompletion
+                            let mutable awaiter = awaiter
 
-                            MethodBuilder.AwaitUnsafeOnCompleted(
+                            MethodBuilder.AwaitUnsafeOnCompletedTyped<_, 'TOverall, _, _>(
                                 &sm.Data.MethodBuilder,
                                 &awaiter,
                                 &sm
@@ -597,7 +594,6 @@ module CancellableTaskBase =
     /// <exclude/>
     [<AutoOpen>]
     module HighPriority =
-        open IcedTasks.AsyncEx
 
 
         type AsyncEx with

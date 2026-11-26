@@ -31,6 +31,7 @@ This library contains additional [computation expressions](https://docs.microsof
 - `Task<'T>` - Polyfill for fixes to F# Task CE. Can be accessed under `IcedTasks.Polyfill.Task` which will [shadow](https://stackoverflow.com/a/39645319) the F# Task CE.
     - `task`
     - `backgroundTask`
+- Runtime-async builders - On `net11.0` with F# 11 `LangVersion` `preview`, `IcedTasks.Polyfill.RuntimeTask` gives runtime-async versions of `task`, `backgroundTask`, `valueTask`, `coldTask`, `backgroundColdTask`, `cancellableTask`, `backgroundCancellableTask`, and `cancellableValueTask`. See [Use the runtime-async task builders](https://www.jimmybyrd.me/IcedTasks/How-To-Guides/Use-runtime-async-task-builders.html).
 
 - `Task` - a CE for a `Task` that has no return value.
     - `taskUnit`
@@ -242,13 +243,12 @@ let getDataFromAFewSites = parallelAsync {
 GitHub Actions |
 :---: |
 [![GitHub Actions](https://github.com/TheAngryByrd/IcedTasks/workflows/Build%20master/badge.svg)](https://github.com/TheAngryByrd/IcedTasks/actions?query=branch%3Amaster) |
-[![Build History](https://buildstats.info/github/chart/TheAngryByrd/IcedTasks)](https://github.com/TheAngryByrd/IcedTasks/actions?query=branch%3Amaster) |
 
 ## NuGet
 
-Package | Stable | Prerelease
---- | --- | ---
-IcedTasks | [![NuGet Badge](https://buildstats.info/nuget/IcedTasks)](https://www.nuget.org/packages/IcedTasks/) | [![NuGet Badge](https://buildstats.info/nuget/IcedTasks?includePreReleases=true)](https://www.nuget.org/packages/IcedTasks/)
+Package | Stable | Prerelease | Downloads
+--- | --- | --- | ---
+IcedTasks | [![NuGet version](https://img.shields.io/nuget/v/IcedTasks)](https://www.nuget.org/packages/IcedTasks/) | [![NuGet prerelease version](https://img.shields.io/nuget/vpre/IcedTasks)](https://www.nuget.org/packages/IcedTasks/absoluteLatest) | [![NuGet downloads](https://img.shields.io/nuget/dt/IcedTasks)](https://www.nuget.org/packages/IcedTasks/)
 
 ---
 
@@ -256,8 +256,8 @@ IcedTasks | [![NuGet Badge](https://buildstats.info/nuget/IcedTasks)](https://ww
 
 Install one of these:
 
-- The [.NET SDK](https://dotnet.microsoft.com/download) version that `global.json` specifies. The test projects also run on .NET 8.0 and .NET 9.0, so install those SDKs or runtimes too. CI installs the 8.x, 9.x, and 10.x SDKs.
-- [VS Code Dev Containers](https://code.visualstudio.com/docs/devcontainers/containers). The dev container installs .NET 10.0, 9.0, and 8.0.
+- The [.NET SDK](https://dotnet.microsoft.com/download) version that `global.json` specifies. The test projects and the build project in `build/` also run on .NET 10.0, so install that runtime too. CI installs the 10.x and 11.x SDKs.
+- [VS Code Dev Containers](https://code.visualstudio.com/docs/devcontainers/containers). The dev container installs .NET 11.0 and 10.0.
 
 ---
 
@@ -279,7 +279,7 @@ Install one of these:
 $ ./build.sh  <optional buildtarget>// on unix
 ```
 
-The default target is `DotnetPack`. It runs `Clean`, `DotnetRestore`, `CheckFormatCode`, `DotnetBuild`, `DotnetTest`, and `DotnetPack`. Off CI, `CheckFormatCode` formats the source files in place. The build writes the library to `src/IcedTasks/bin/<configuration>/<target framework>/IcedTasks.dll` for each target framework, and the packages to `dist/`.
+The default target is `DotnetPack`. It runs `Clean`, `DotnetRestore`, `CheckFormatCode`, `DotnetBuild`, `DotnetTest`, `BinaryCompat`, and `DotnetPack`. Off CI, `CheckFormatCode` formats the source files in place. The build writes the library to `src/IcedTasks/bin/<configuration>/<target framework>/IcedTasks.dll` for each target framework, and the packages to `dist/`.
 
 ---
 
@@ -292,6 +292,7 @@ The default target is `DotnetPack`. It runs `Clean`, `DotnetRestore`, `CheckForm
 - [`DotnetBuild`](#building) - Runs [dotnet build](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-build) on the solution file.
 - `FSharpAnalyzers` - Runs the F# analyzers from `packages/analyzers` on the source projects. The build does not create that directory. The analyzers also run after each build of `src`, and their warnings do not fail the build.
 - `DotnetTest` - Runs [dotnet test](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-test) on the solution file.
+- `BinaryCompat` - Builds `tests/IcedTasks.BinaryCompat` against the IcedTasks 0.11.9 package in Debug and Release, runs it with the 0.11.9 `IcedTasks.dll` and with the current one, and fails if the results differ.
 - `WatchTests` - Runs [dotnet watch](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-watch) test on each test project.
 - `GenerateAssemblyInfo` - Generates `AssemblyInfo.fs` for the source projects.
 - `DotnetPack` - Runs [dotnet pack](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-pack) and writes the packages to `dist/`.

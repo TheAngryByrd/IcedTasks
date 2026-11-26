@@ -1,14 +1,12 @@
-namespace IcedTasks.AsyncEx
+namespace IcedTasks
 
 open System
 open System.Threading
 open System.Threading.Tasks
 open System.Runtime.ExceptionServices
 open System.Collections.Generic
-open IcedTasks.Nullness
-open IcedTasks.TaskLike
 
-type internal Async =
+type private Async =
     static member inline map f x =
         async.Bind(x, (fun v -> async.Return(f v)))
 
@@ -116,6 +114,7 @@ type AsyncEx =
     static member inline AwaitValueTask(vTask: ValueTask) : Async<unit> =
         // https://github.com/dotnet/runtime/issues/31503#issuecomment-554415966
         if vTask.IsCompletedSuccessfully then
+            vTask.GetAwaiter().GetResult()
             async.Return()
         else
             AsyncEx.AwaitTask(vTask.AsTask())
@@ -124,18 +123,39 @@ type AsyncEx =
 /// <exclude/>
 [<AutoOpen>]
 module AsyncExtensions =
+    open System.Runtime.CompilerServices
+
+    let private compensatedCancellations =
+        ConditionalWeakTable<OperationCanceledException, obj>()
+
+    let private compensated = obj ()
+
+    let private isCompensated (cancellation: OperationCanceledException) =
+        obj.ReferenceEquals(cancellation, null)
+        || fst (compensatedCancellations.TryGetValue cancellation)
+
+    let private markCompensated (cancellation: OperationCanceledException) =
+        if not (obj.ReferenceEquals(cancellation, null)) then
+            compensatedCancellations.GetValue(cancellation, (fun _ -> compensated))
+            |> ignore
 
     type Microsoft.FSharp.Control.Async with
 
-        /// <summary>Creates an Async that runs computation. The action compensation is executed
-        /// after computation completes, whether computation exits normally or by an exception. If compensation raises an exception itself
-        /// the original exception is discarded and the new exception becomes the overall result of the computation.</summary>
+        /// <summary>Creates an Async that runs computation, and then runs compensation.
+        /// The compensation runs when computation succeeds, fails, or is canceled.
+        /// If compensation fails, the result fails with the compensation exception.
+        /// If computation and compensation both fail, the result fails with an
+        /// <see cref="T:System.AggregateException"/> that contains both exceptions.
+        /// An <see cref="T:System.OperationCanceledException"/> from compensation fails the result. It does not cancel the result.
+        /// If compensation is canceled, the result fails with an exception whose inner exception is the cancellation exception.
+        /// If the workflow is canceled before computation starts, computation does not run, and compensation starts
+        /// with no cancellation token. The result is canceled when the synchronous part of compensation returns.
+        /// Nothing waits for the rest of that compensation, and its exception is discarded.</summary>
         /// <param name="computation">The input computation.</param>
-        /// <param name="compensation">The action to be run after computation completes or raises an
-        /// exception (including cancellation).</param>
+        /// <param name="compensation">The computation to run after computation completes, fails, or is canceled, or when the workflow is canceled before computation starts.</param>
         /// <remarks> <see href="http://www.fssnip.net/ru/title/Async-workflow-with-asynchronous-finally-clause">See this F# gist</see></remarks>
         /// <returns>An async with the result of the computation.</returns>
-        static member inline TryFinallyAsync
+        static member TryFinallyAsync
             (computation: Async<'T>, compensation: Async<unit>)
             : Async<'T> =
 
@@ -143,7 +163,9 @@ module AsyncExtensions =
                 match (compResult, deferredResult) with
                 | (Choice1Of3 x, Choice1Of3()) -> onNext x
                 | (Choice2Of3 compExn, Choice1Of3()) -> onError compExn
-                | (Choice3Of3 compExn, Choice1Of3()) -> onCancel compExn
+                | (Choice3Of3 compExn, Choice1Of3()) ->
+                    markCompensated compExn
+                    onCancel compExn
                 | (Choice1Of3 _, Choice2Of3 deferredExn) -> onError deferredExn
                 | (Choice2Of3 compExn, Choice2Of3 deferredExn) ->
                     onError
@@ -170,10 +192,24 @@ module AsyncExtensions =
                     ct
                 )
 
-            async {
-                let! ct = Async.CancellationToken
-                return! Async.FromContinuations(startComp ct)
-            }
+            let canceledBeforeComputation (cancellation: OperationCanceledException) =
+                if not (isCompensated cancellation) then
+                    Async.StartWithContinuations(
+                        compensation,
+                        ignore,
+                        ignore,
+                        ignore,
+                        CancellationToken.None
+                    )
+
+            // FSharp.Core checks the token before each public step that reaches startComp, but not on entry to TryCancelled.
+            Async.TryCancelled(
+                async {
+                    let! ct = Async.CancellationToken
+                    return! Async.FromContinuations(startComp ct)
+                },
+                canceledBeforeComputation
+            )
 
 
 /// <summary>Builds an asynchronous workflow using computation expression syntax.</summary>
@@ -212,7 +248,7 @@ type AsyncExBuilder() =
         (resource: #IAsyncDisposableNull, [<InlineIfLambda>] (binder: 'c -> Async<'ok>))
         =
         this.TryFinallyAsync(
-            binder resource,
+            this.Delay(fun () -> binder resource),
             (fun () ->
                 if not (isNull (box resource)) then
                     resource.DisposeAsync()
@@ -345,7 +381,6 @@ namespace IcedTasks.Polyfill.Async
 [<AutoOpen>]
 module PolyfillBuilders =
     open IcedTasks
-    open IcedTasks.AsyncEx
 
     /// <summary>
     /// Builds an asynchronous workflow using computation expression syntax.

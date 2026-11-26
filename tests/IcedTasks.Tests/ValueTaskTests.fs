@@ -6,8 +6,19 @@ open System.Threading
 open System.Threading.Tasks
 open IcedTasks
 
+#if TEST_RUNTIME_ASYNC
+open IcedTasks.Polyfill.RuntimeTask
+#endif
+
 module ValueTaskTests =
     open System.Collections.Generic
+
+    type ValueTaskUnitDynamicBuilder() =
+        inherit ValueTaskUnitBuilder()
+
+        member _.Run(code) = ValueTaskUnitBuilder.RunDynamic(code)
+
+    let dValueTaskUnit = ValueTaskUnitDynamicBuilder()
 
     let builderTests =
         testList "ValueTaskBuilder" [
@@ -500,6 +511,71 @@ module ValueTaskTests =
 
             testList "For" [
 
+                testCaseAsync "for gives each element to the body in order"
+                <| async {
+                    let seen = ResizeArray<int>()
+
+                    let! actual =
+                        valueTask {
+                            for i in
+                                [
+                                    3
+                                    1
+                                    2
+                                ] do
+                                seen.Add i
+
+                            return seen.Count
+                        }
+                        |> Async.AwaitValueTask
+
+                    Expect.equal actual 3 "The body must run once for each element"
+
+                    Expect.equal
+                        (List.ofSeq seen)
+                        [
+                            3
+                            1
+                            2
+                        ]
+                        "The body must get the elements in order"
+                }
+
+                testCaseAsync "IAsyncEnumerable for gives each element to the body in order"
+                <| async {
+                    let seen = ResizeArray<int>()
+
+                    let items: IAsyncEnumerable<int> =
+                        AsyncEnumerable.AsyncEnumerable(
+                            [
+                                3
+                                1
+                                2
+                            ],
+                            Func<_, _>(cancellableValueTask { do! Task.Yield() })
+                        )
+
+                    let! actual =
+                        valueTask {
+                            for (i: int) in items do
+                                seen.Add i
+
+                            return seen.Count
+                        }
+                        |> Async.AwaitValueTask
+
+                    Expect.equal actual 3 "The body must run once for each element"
+
+                    Expect.equal
+                        (List.ofSeq seen)
+                        [
+                            3
+                            1
+                            2
+                        ]
+                        "The body must get the elements in order"
+                }
+
                 yield!
                     [
                         10
@@ -510,17 +586,20 @@ module ValueTaskTests =
                         testCaseAsync $"for in {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let! actual =
                                 valueTask {
-                                    for i in [ 1..10 ] do
+                                    for i in seq { 1..loops } do
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitValueTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs loops "The body must run once for each element"
                         }
                     )
 
@@ -535,17 +614,20 @@ module ValueTaskTests =
                         testCaseAsync $"for to {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let! actual =
                                 valueTask {
                                     for i = 1 to loops do
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitValueTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs loops "The body must run once for each element"
                         }
                     )
 
@@ -553,24 +635,26 @@ module ValueTaskTests =
                     [
                         10
                         10000
-                        1000000
                     ]
                     |> List.map (fun loops ->
                         testCaseAsync $"for bind in {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let! actual =
                                 valueTask {
-                                    for i in [ 1..10 ] do
+                                    for i in seq { 1..loops } do
                                         do! Task.Yield()
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitValueTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs loops "The body must run once for each element"
                         }
                     )
 
@@ -584,18 +668,21 @@ module ValueTaskTests =
                         testCaseAsync $"for bind to {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let! actual =
                                 valueTask {
                                     for i = 1 to loops do
                                         do! Task.Yield()
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitValueTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs loops "The body must run once for each element"
                         }
                     )
 
@@ -627,6 +714,7 @@ module ValueTaskTests =
                         testCaseAsync $"IAsyncEnumerable for in {loops}"
                         <| async {
                             let mutable index = 0
+                            let mutable runs = 0
 
                             let asyncSeq: IAsyncEnumerable<_> =
                                 AsyncEnumerable.forXtoY
@@ -638,13 +726,15 @@ module ValueTaskTests =
                                 valueTask {
                                     for (i: int) in asyncSeq do
                                         do! Task.Yield()
+                                        runs <- runs + 1
                                         index <- i + i
 
                                     return index
                                 }
                                 |> Async.AwaitValueTask
 
-                            Expect.equal actual index "Should be ok"
+                            Expect.equal actual (loops * 2) "The last element must reach the body"
+                            Expect.equal runs (loops + 1) "The body must run once for each element"
                         }
                     )
 
@@ -787,15 +877,36 @@ module ValueTaskTests =
                                 ]
                             }
 
+                        let started = ref 0
+
+                        let allStarted =
+                            TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                        let gatedWork id (l: ResizeArray<_>) =
+                            valueTask {
+                                lock l (fun () -> l.Add(id))
+
+                                if
+                                    System.Threading.Interlocked.Increment(&started.contents) = 6
+                                then
+                                    allStarted.TrySetResult()
+                                    |> ignore
+
+                                do! allStarted.Task.WaitAsync(TimeSpan.FromSeconds 10.)
+                                let dt = DateTimeOffset.UtcNow
+                                lock l (fun () -> l.Add(id))
+                                return dt
+                            }
+
                         let executeParallel () =
                             valueTask {
                                 parallelList.Clear()
-                                let! a = fakeWork1 parallelList
-                                and! b = fakeWork2 parallelList
-                                and! c = fakeWork3 parallelList
-                                and! d = fakeWork4 parallelList
-                                and! e = fakeWork5 parallelList
-                                and! f = fakeWork6 parallelList
+                                let! a = gatedWork 1 parallelList
+                                and! b = gatedWork 2 parallelList
+                                and! c = gatedWork 3 parallelList
+                                and! d = gatedWork 4 parallelList
+                                and! e = gatedWork 5 parallelList
+                                and! f = gatedWork 6 parallelList
 
                                 return [
                                     a
@@ -831,23 +942,21 @@ module ValueTaskTests =
                                     6
                                 ]
 
-                        let! parallelNotSequenced =
+                        let! allStartedFirst =
                             valueTask {
-                                let mutable result = false
+                                let! _ = executeParallel ()
 
-                                while not result do
-                                    let! _ = executeParallel ()
+                                let starts =
+                                    parallelEntrances ()
+                                    |> List.truncate 6
+                                    |> List.distinct
 
-                                    result <-
-                                        parallelEntrances ()
-                                        <> sequencedEntrances
-
-                                return result
+                                return List.length starts = 6
                             }
 
                         return
                             sequencedAlwaysOrdered
-                            && parallelNotSequenced
+                            && allStartedFirst
                     }
                     |> Async.RunSynchronously
             ]
@@ -935,6 +1044,88 @@ module ValueTaskTests =
 
                     Expect.equal () someTask ""
                 }
+                testCaseAsync
+                    "reads GetResult of a completed IValueTaskSource ValueTask exactly once"
+                <| async {
+                    let source = AsyncDisposalOutcome.ObservedDisposalSource()
+                    source.Complete AsyncDisposalOutcome.DisposalSucceeds
+
+                    do!
+                        source.ValueTask()
+                        |> IcedTasks.ValueTasks.ValueTask.ofUnit
+                        |> Async.AwaitValueTask
+
+                    Expect.equal source.GetResultCalls 1 "ofUnit must read the result once"
+                }
+                testCase "a faulted ValueTask gives a faulted result and does not throw at the call"
+                <| fun () ->
+                    let input = ArgumentException "input"
+
+                    let converted =
+                        ValueTask(Task.FromException input)
+                        |> IcedTasks.ValueTasks.ValueTask.ofUnit
+                        |> fun vtask -> vtask.AsTask()
+
+                    Expect.isTrue converted.IsFaulted "The result must be faulted"
+
+                    Expect.isTrue
+                        (obj.ReferenceEquals(converted.Exception.InnerException, input))
+                        "The result must keep the input exception"
+                testCase
+                    "a canceled ValueTask gives a canceled result and does not throw at the call"
+                <| fun () ->
+                    let converted =
+                        ValueTask(Task.FromCanceled(CancellationToken(true)))
+                        |> IcedTasks.ValueTasks.ValueTask.ofUnit
+                        |> fun vtask -> vtask.AsTask()
+
+                    Expect.isTrue converted.IsCanceled "The result must be canceled"
+            ]
+
+            testList "Async.AwaitValueTask" [
+                testCaseAsync
+                    "reads GetResult of a completed IValueTaskSource ValueTask exactly once"
+                <| async {
+                    let source = AsyncDisposalOutcome.ObservedDisposalSource()
+                    source.Complete AsyncDisposalOutcome.DisposalSucceeds
+
+                    do! Async.AwaitValueTask(source.ValueTask())
+
+                    Expect.equal
+                        source.GetResultCalls
+                        1
+                        "Async.AwaitValueTask must read the result once"
+                }
+                testCaseAsync
+                    "a faulted ValueTask fails with the input exception and does not throw at the call"
+                <| async {
+                    let input = ArgumentException "input"
+                    let awaited = Async.AwaitValueTask(ValueTask(Task.FromException input))
+                    let! result = Async.Catch awaited
+
+                    match result with
+                    | Choice2Of2(:? AggregateException as error) ->
+                        Expect.isTrue
+                            (obj.ReferenceEquals(error.InnerException, input))
+                            "The result must keep the input exception"
+                    | Choice2Of2 error ->
+                        Expect.isTrue
+                            (obj.ReferenceEquals(error, input))
+                            "The result must keep the input exception"
+                    | Choice1Of2() -> failtest "The input exception must fail the result"
+                }
+                testCaseAsync
+                    "a canceled ValueTask fails with a cancellation and does not throw at the call"
+                <| async {
+                    let awaited =
+                        Async.AwaitValueTask(ValueTask(Task.FromCanceled(CancellationToken(true))))
+
+                    let! result = Async.Catch awaited
+
+                    match result with
+                    | Choice2Of2(:? OperationCanceledException) -> ()
+                    | other -> failtestf "Expected an OperationCanceledException, got %A" other
+                }
             ]
 
 
@@ -955,9 +1146,110 @@ module ValueTaskTests =
         ]
 
 
+    let disposalOutcomeTests =
+        testList "DisposeAsync outcome" [
+            AsyncDisposalOutcome.tests
+                "valueTask"
+                AsyncDisposalOutcome.Static
+                [
+                    AsyncDisposalOutcome.BodyCompletes
+                    AsyncDisposalOutcome.BodyThrows
+                    AsyncDisposalOutcome.BodyAwaitsCanceledTask
+                ]
+                AsyncDisposalOutcome.taskExpectation
+                (fun body cts resource ->
+                    valueTask {
+                        use _ = resource
+                        AsyncDisposalOutcome.runBody body cts
+
+                        if AsyncDisposalOutcome.awaitsCanceledTask body then
+                            do! AsyncDisposalOutcome.canceledTask ()
+                    }
+                    |> fun t -> t.AsTask() :> Task
+                )
+                (fun body cts items ->
+                    valueTask {
+                        for _ in items do
+                            AsyncDisposalOutcome.runBody body cts
+
+                            if AsyncDisposalOutcome.awaitsCanceledTask body then
+                                do! AsyncDisposalOutcome.canceledTask ()
+                    }
+                    |> fun t -> t.AsTask() :> Task
+                )
+            AsyncDisposalOutcome.tests
+                "valueTaskUnit"
+                AsyncDisposalOutcome.Static
+                [
+                    AsyncDisposalOutcome.BodyCompletes
+                    AsyncDisposalOutcome.BodyThrows
+                    AsyncDisposalOutcome.BodyAwaitsCanceledTask
+                ]
+                AsyncDisposalOutcome.taskExpectation
+                (fun body cts resource ->
+                    valueTaskUnit {
+                        use _ = resource
+                        AsyncDisposalOutcome.runBody body cts
+
+                        if AsyncDisposalOutcome.awaitsCanceledTask body then
+                            do! AsyncDisposalOutcome.canceledTask ()
+                    }
+                    |> fun t -> t.AsTask()
+                )
+                (fun body cts items ->
+                    valueTaskUnit {
+                        for _ in items do
+                            AsyncDisposalOutcome.runBody body cts
+
+                            if AsyncDisposalOutcome.awaitsCanceledTask body then
+                                do! AsyncDisposalOutcome.canceledTask ()
+                    }
+                    |> fun t -> t.AsTask()
+                )
+            AsyncDisposalOutcome.tests
+                "valueTaskUnit"
+                AsyncDisposalOutcome.Dynamic
+                [
+                    AsyncDisposalOutcome.BodyCompletes
+                    AsyncDisposalOutcome.BodyThrows
+                    AsyncDisposalOutcome.BodyAwaitsCanceledTask
+                ]
+                AsyncDisposalOutcome.taskExpectation
+                (fun body cts resource ->
+                    dValueTaskUnit {
+                        use _ = resource
+                        AsyncDisposalOutcome.runBody body cts
+
+                        if AsyncDisposalOutcome.awaitsCanceledTask body then
+                            do! AsyncDisposalOutcome.canceledTask ()
+                    }
+                    |> fun t -> t.AsTask()
+                )
+                (fun body cts items ->
+                    dValueTaskUnit {
+                        for _ in items do
+                            AsyncDisposalOutcome.runBody body cts
+
+                            if AsyncDisposalOutcome.awaitsCanceledTask body then
+                                do! AsyncDisposalOutcome.canceledTask ()
+                    }
+                    |> fun t -> t.AsTask()
+                )
+        ]
+
     [<Tests>]
     let tests =
         testList "IcedTasks.ValueTask" [
             builderTests
+            disposalOutcomeTests
+            testList "Dynamic path" [
+                testCase "valueTaskUnit completes when the body completes synchronously"
+                <| fun () ->
+                    Expect.isTrue
+                        (Task
+                            .Run(fun () -> (dValueTaskUnit { () }).AsTask())
+                            .Wait(TimeSpan.FromSeconds 10.))
+                        "The task must complete"
+            ]
             functionTests
         ]

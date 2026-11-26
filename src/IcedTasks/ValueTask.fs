@@ -1,8 +1,6 @@
-namespace IcedTasks.ValueTasks
-
+namespace IcedTasks
 
 open System.Threading.Tasks
-open IcedTasks.TaskLike
 
 /// <summary>
 /// Module with extension methods for <see cref="T:System.Threading.Tasks.ValueTask`1"/>.
@@ -50,6 +48,7 @@ module ValueTaskExtensions =
         static member inline AwaitValueTask(vTask: ValueTask) : Async<unit> =
             // https://github.com/dotnet/runtime/issues/31503#issuecomment-554415966
             if vTask.IsCompletedSuccessfully then
+                vTask.GetAwaiter().GetResult()
                 async.Return()
             else
                 Async.AwaitTask(vTask.AsTask())
@@ -75,11 +74,7 @@ module ValueTaskExtensions =
 // To the extent possible under law, the author(s) have dedicated all copyright and related and neighboring rights
 // to this software to the public domain worldwide. This software is distributed without any warranty.
 
-namespace IcedTasks.ValueTasks
-
-open IcedTasks
-open IcedTasks.TaskLike
-open IcedTasks.TaskBase
+namespace IcedTasks
 
 /// Contains methods to build ValueTasks using the F# computation expression syntax
 [<AutoOpen>]
@@ -210,7 +205,7 @@ module ValueTasks =
         let valueTask = ValueTaskBuilder()
 
         /// <summary>
-        /// Alias for <see cref="F:IcedTasks.ValueTasks.ValueTasks.ValueTaskBuilder.valueTask" />.
+        /// Alias for <see cref="P:IcedTasks.ValueTasks.ValueTaskBuilderModule.valueTask" />.
         /// </summary>
         let vTask = valueTask
 
@@ -276,6 +271,7 @@ module ValueTasks =
             // this implementation follows Stephen Toub's advice, see:
             // https://github.com/dotnet/runtime/issues/31503#issuecomment-554415966
             if vtask.IsCompletedSuccessfully then
+                vtask.GetAwaiter().GetResult()
                 ValueTask<unit>()
             else
                 valueTask { return! vtask }

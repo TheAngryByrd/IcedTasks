@@ -6,8 +6,6 @@ open System.Threading
 open System.Threading.Tasks
 open System.Runtime.CompilerServices
 open Microsoft.FSharp.Core.CompilerServices
-open IcedTasks.TaskLike
-open IcedTasks.Nullness
 
 /// The queue of bounced state machines on one thread. This type holds only the state of one
 /// trampoline. The Trampoline module holds the rules for when to bounce and when to drain.
