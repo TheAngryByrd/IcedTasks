@@ -10,6 +10,23 @@ ctor IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeBackgroundTaskBuilder()
 ctor IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeColdTaskBuilder()
 ctor IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeTaskBuilder()
 ctor IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeValueTaskBuilder()
+ctor IcedTasks.TrampolinedResumptionInfo`1(Microsoft.FSharp.Core.CompilerServices.ResumptionFunc<Data>)
+ctor IcedTasks.TrampolinedStart`2()
+field IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData`2::Error: System.Exception
+field IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData`2::NoBounce: System.Boolean
+field IcedTasks.ColdTasks+ColdTaskStateMachineData`1::Error: System.Exception
+field IcedTasks.ColdTasks+ColdTaskStateMachineData`1::NoBounce: System.Boolean
+method IcedTasks.CancellableTaskBase+CancellableTaskTrampolinedCode::static awaitTrampoline$W<TOverall:0:;Builder:0:>(Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<IcedTasks.Trampoline&,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>>&,Microsoft.FSharp.Core.Unit>>>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,Microsoft.FSharp.Core.Unit> []
+method IcedTasks.CancellableTaskBase+CancellableTaskTrampolinedCode::static awaitTrampoline<TOverall:0:;Builder:0:>() : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,Microsoft.FSharp.Core.Unit> []
+method IcedTasks.CancellableTaskBase+CancellableTaskTrampolinedCode::static moveNext$W<TOverall:0:;Builder:0:>(Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<IcedTasks.Trampoline&,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>>&,Microsoft.FSharp.Core.Unit>>>,Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<System.Exception,Microsoft.FSharp.Core.Unit>>,Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<TOverall,Microsoft.FSharp.Core.Unit>>,Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,TOverall>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,System.Boolean> []
+method IcedTasks.CancellableTaskBase+CancellableTaskTrampolinedCode::static moveNext<TOverall:0:;Builder:0:>(Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,TOverall>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,System.Boolean> []
+method IcedTasks.CancellableTaskBase+CancellableTaskTrampolinedCode::static newResumptionInfo$W<TOverall:0:;Builder:0:>(Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<System.Runtime.CompilerServices.ICriticalNotifyCompletion&,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>>&,Microsoft.FSharp.Core.Unit>>>,Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<System.Exception,Microsoft.FSharp.Core.Unit>>,Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<TOverall,Microsoft.FSharp.Core.Unit>>,Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<System.Runtime.CompilerServices.IAsyncStateMachine,Microsoft.FSharp.Core.Unit>>,Microsoft.FSharp.Core.CompilerServices.ResumptionFunc<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>>) : IcedTasks.TrampolinedResumptionInfo<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>> []
+method IcedTasks.CancellableTaskBase+CancellableTaskTrampolinedCode::static newResumptionInfo<TOverall:0:;Builder:0:>(Microsoft.FSharp.Core.CompilerServices.ResumptionFunc<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>>) : IcedTasks.TrampolinedResumptionInfo<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>> []
+method IcedTasks.CancellableTasks+CancellableTaskModule::static toColdTask<T:0:>(System.Threading.CancellationToken,Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>) : Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.Unit,System.Threading.Tasks.Task<T>> [CompilationArgumentCountsAttribute([1,1])]
+method IcedTasks.ColdTasks+ColdTaskTrampolinedCode::static awaitTrampoline<T:0:>() : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.ColdTasks+ColdTaskStateMachineData<T>,Microsoft.FSharp.Core.Unit> []
+method IcedTasks.ColdTasks+ColdTaskTrampolinedCode::static moveNext<T:0:>(Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.ColdTasks+ColdTaskStateMachineData<T>,T>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.ColdTasks+ColdTaskStateMachineData<T>,System.Boolean> []
+method IcedTasks.ColdTasks+ColdTaskTrampolinedCode::static newResumptionInfo<T:0:>(Microsoft.FSharp.Core.CompilerServices.ResumptionFunc<IcedTasks.ColdTasks+ColdTaskStateMachineData<T>>) : IcedTasks.TrampolinedResumptionInfo<IcedTasks.ColdTasks+ColdTaskStateMachineData<T>> []
+method IcedTasks.ExceptionCache::static trim(System.Exception,System.Boolean) : System.Void [CompilationArgumentCountsAttribute([1,1])]
 method IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+HighPriority::static RuntimeCancellableTaskBuilderBase.Source(IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+RuntimeCancellableTaskBuilderBase,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.Unit,System.Threading.Tasks.Task>) : IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+WithToken<System.Runtime.CompilerServices.TaskAwaiter> [CompilationArgumentCountsAttribute([1,1])]
 method IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+HighPriority::static RuntimeCancellableTaskBuilderBase.Source(IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+RuntimeCancellableTaskBuilderBase,Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task>) : IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+WithToken<System.Runtime.CompilerServices.TaskAwaiter> [CompilationArgumentCountsAttribute([1,1])]
 method IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+HighPriority::static RuntimeCancellableTaskBuilderBase.Source(IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+RuntimeCancellableTaskBuilderBase,Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.ValueTask>) : IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+WithToken<System.Runtime.CompilerServices.ValueTaskAwaiter> [CompilationArgumentCountsAttribute([1,1])]
@@ -123,6 +140,27 @@ method IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeTaskBuilder::Run<T:0:>
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeTaskBuilder::Source<T:0:>(System.Threading.Tasks.Task<T>) : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+Started<T> []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeValueTaskBuilder::Run<T:0:>(Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.Unit,T>) : System.Threading.Tasks.ValueTask<T> []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeValueTaskBuilder::Source<T:0:>(System.Threading.Tasks.ValueTask<T>) : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+Started<T> []
+method IcedTasks.TrampolineModule::static clearTrust() : System.Void []
+method IcedTasks.TrampolineModule::static current() : IcedTasks.Trampoline []
+method IcedTasks.TrampolineModule::static exited() : System.Boolean []
+method IcedTasks.TrampolineModule::static resumed() : System.Void []
+method IcedTasks.TrampolineModule::static shouldBounce(IcedTasks.Trampoline) : System.Boolean []
+method IcedTasks.TrampolineModule::static shouldBounceCompletion(IcedTasks.Trampoline) : System.Boolean []
+method IcedTasks.TrampolineModule::static started() : System.Boolean []
+method IcedTasks.TrampolineModule::static trust() : System.Void []
+method IcedTasks.TrampolinedCode::static bounceWhen<Data:0:>(Microsoft.FSharp.Core.FSharpFunc<IcedTasks.Trampoline,System.Boolean>,Microsoft.FSharp.Core.CompilerServices.ResumableCode<Data,Microsoft.FSharp.Core.Unit>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<Data,Microsoft.FSharp.Core.Unit> [CompilationArgumentCountsAttribute([1,1])]
+method IcedTasks.TrampolinedCode::static yieldForAwait<Data:0:>() : Microsoft.FSharp.Core.CompilerServices.ResumableCode<Data,Microsoft.FSharp.Core.Unit> []
+method IcedTasks.TrampolinedCode::static yieldOnBindLimit<Data:0:>(Microsoft.FSharp.Core.CompilerServices.ResumableCode<Data,Microsoft.FSharp.Core.Unit>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<Data,Microsoft.FSharp.Core.Unit> []
+method IcedTasks.TrampolinedCode::static yieldOnCompletionLimit<Data:0:>(Microsoft.FSharp.Core.CompilerServices.ResumableCode<Data,Microsoft.FSharp.Core.Unit>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<Data,Microsoft.FSharp.Core.Unit> []
+method IcedTasks.TrampolinedResumptionInfo`1::Await(Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<Data>&,System.Runtime.CompilerServices.ICriticalNotifyCompletion) : System.Void []
+method IcedTasks.TrampolinedResumptionInfo`1::MoveNext(Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<Data>&) : System.Void []
+method IcedTasks.TrampolinedResumptionInfo`1::SetException(Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<Data>&,System.Exception) : System.Void []
+method IcedTasks.TrampolinedResumptionInfo`1::SetResult(Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<Data>&) : System.Void []
+method IcedTasks.TrampolinedStart::static bind<Arg:0:;Result:0:>(Microsoft.FSharp.Core.FSharpFunc<Arg,Result>,Arg) : Result [CompilationArgumentCountsAttribute([1,1])]
+method IcedTasks.TrampolinedStart::static create<Arg:0:;Result:0:>(Microsoft.FSharp.Core.FSharpFunc<Arg,Result>) : Microsoft.FSharp.Core.FSharpFunc<Arg,Result> []
+method IcedTasks.TrampolinedStart`2::Invoke(Arg) : Result []
+method IcedTasks.TrampolinedStart`2::Start(Arg) : Result []
+method IcedTasks.TrampolinedStart`2::StartNested(Arg) : Result []
 property IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks::static backgroundCancellableTask(): IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks+RuntimeBackgroundCancellableTaskBuilder {get}
 property IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks::static cancellableTask(): IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks+RuntimeCancellableTaskBuilder {get}
 property IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks::static cancellableValueTask(): IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks+RuntimeCancellableValueTaskBuilder {get}
@@ -131,6 +169,9 @@ property IcedTasks.Polyfill.RuntimeTask.RuntimeTasks::static backgroundTask(): I
 property IcedTasks.Polyfill.RuntimeTask.RuntimeTasks::static coldTask(): IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeColdTaskBuilder {get}
 property IcedTasks.Polyfill.RuntimeTask.RuntimeTasks::static task(): IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeTaskBuilder {get}
 property IcedTasks.Polyfill.RuntimeTask.RuntimeTasks::static valueTask(): IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeValueTaskBuilder {get}
+type IcedTasks.CancellableTaskBase+CancellableTaskTrampolinedCode static class : System.Object []
+type IcedTasks.ColdTasks+ColdTaskTrampolinedCode static class : System.Object []
+type IcedTasks.ExceptionCache static class : System.Object []
 type IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase static class : System.Object [AutoOpenAttribute()]
 type IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+HighPriority static class : System.Object [AutoOpenAttribute()]
 type IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+LowPriority static class : System.Object [AutoOpenAttribute()]
@@ -155,3 +196,9 @@ type IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeBackgroundTaskBuilder cl
 type IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeColdTaskBuilder class : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeTaskBuilderBase []
 type IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeTaskBuilder class : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeTaskBuilderBase []
 type IcedTasks.Polyfill.RuntimeTask.RuntimeTasks+RuntimeValueTaskBuilder class : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeTaskBuilderBase []
+type IcedTasks.Trampoline sealed class : System.Object []
+type IcedTasks.TrampolineModule static class : System.Object []
+type IcedTasks.TrampolinedCode static class : System.Object []
+type IcedTasks.TrampolinedResumptionInfo`1<Data:0:> abstract class : Microsoft.FSharp.Core.CompilerServices.ResumptionDynamicInfo<Data> []
+type IcedTasks.TrampolinedStart static class : System.Object []
+type IcedTasks.TrampolinedStart`2<Arg:0:;Result:0:> abstract class : Microsoft.FSharp.Core.FSharpFunc<Arg,Result> []

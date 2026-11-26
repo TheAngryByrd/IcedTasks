@@ -1,6 +1,6 @@
 # Cancellation flow
 
-The cancellable builders keep the ambient `CancellationToken` in the state machine data. `CancellableTaskBaseStateMachineData` is an abbreviation of `TrampolinedData<CancellationToken, 'T, 'Builder>` (`src/IcedTasks/Trampoline.fs`), so the token is in the `Context` field.
+The cancellable builders keep the ambient `CancellationToken` in the state machine data. The token is in the `CancellationToken` field of `CancellableTaskBaseStateMachineData` (`src/IcedTasks/CancellableTaskBuilderBase.fs`). This struct keeps its 0.11.9 layout ([ADR 0016](../../adr/0016-keep-the-0-11-9-state-machine-data-types.md)).
 
 ## Invariants
 

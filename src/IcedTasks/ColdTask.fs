@@ -31,7 +31,21 @@ module ColdTasks =
     type ColdTask = unit -> Task
 
     /// The extra data stored in ResumableStateMachine for tasks
-    type ColdTaskStateMachineData<'T> = TrampolinedData<NoContext, 'T, AsyncTaskMethodBuilder<'T>>
+    [<Struct; NoComparison; NoEquality>]
+    type ColdTaskStateMachineData<'T> =
+        [<DefaultValue(false)>]
+        val mutable Result: 'T
+
+        [<DefaultValue(false)>]
+        val mutable MethodBuilder: AsyncTaskMethodBuilder<'T>
+
+        /// The exception of the code. The static path keeps it across the bounce before the completion.
+        [<DefaultValue(false)>]
+        val mutable Error: exn
+
+        /// True when this start cannot bounce. The static path keeps it across the bounces.
+        [<DefaultValue(false)>]
+        val mutable NoBounce: bool
 
     /// This is used by the compiler as a template for creating state machine structs
     and ColdTaskStateMachine<'TOverall> = ResumableStateMachine<ColdTaskStateMachineData<'TOverall>>
@@ -44,6 +58,89 @@ module ColdTasks =
 
     /// A special compiler-recognised delegate type for specifying blocks of ColdTask code with access to the state machine
     and ColdTaskCode<'TOverall, 'T> = ResumableCode<ColdTaskStateMachineData<'TOverall>, 'T>
+
+    /// The trampoline code of the coldTask state machine: the MoveNext body of the static path and the
+    /// resumption info of the dynamic path. CancellableTaskTrampolinedCode has the same code for
+    /// CancellableTaskBaseStateMachineData. Each data type keeps the IcedTasks 0.11.9 layout, so each
+    /// type has its own copy.
+    [<System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
+    module ColdTaskTrampolinedCode =
+
+        /// Registers the state machine with the trampoline. The trampoline is passed by reference, so a
+        /// bounce does not allocate.
+        let inline awaitTrampoline () =
+            ColdTaskCode<'T, unit>(fun sm ->
+                let mutable __stack_trampoline = Trampoline.current ()
+                MethodBuilder.AwaitOnCompleted(&sm.Data.MethodBuilder, &__stack_trampoline, &sm)
+                true
+            )
+
+        /// The MoveNext body of the static path. Run invokes it after `__resumeAt`. It runs `code` and
+        /// calls the trampoline hooks. When the trampoline lets it, it bounces before the start and
+        /// before the completion. It always returns true. Run ignores this value, so that MoveNext does
+        /// not end with a call to a unit function. The state that crosses a bounce is in the data fields,
+        /// not in local values. The compiler clears a hoisted local value at the end of its scope. Here,
+        /// that scope also ends when MoveNext suspends.
+        let inline moveNext (code: ColdTaskCode<'T, 'T>) : ColdTaskCode<'T, bool> =
+            ColdTaskCode<'T, bool>(fun sm ->
+                sm.Data.Error <- Unchecked.defaultof<_>
+                sm.Data.NoBounce <- not (Trampoline.started ())
+
+                let __stack_go1 =
+                    sm.Data.NoBounce
+                    || TrampolinedCode.yieldOnBindLimit(awaitTrampoline ()).Invoke(&sm)
+
+                if __stack_go1 then
+                    try
+                        let __stack_code_fin = code.Invoke(&sm)
+
+                        if __stack_code_fin then
+                            let __stack_go2 =
+                                sm.Data.NoBounce
+                                || TrampolinedCode
+                                    .yieldOnCompletionLimit(awaitTrampoline ())
+                                    .Invoke(&sm)
+
+                            if __stack_go2 then
+                                Trampoline.trust ()
+                                MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+                                Trampoline.clearTrust ()
+                    with exn ->
+                        sm.Data.Error <- exn
+
+                    if not (obj.ReferenceEquals(sm.Data.Error, null)) then
+                        let __stack_go2 =
+                            sm.Data.NoBounce
+                            || TrampolinedCode
+                                .yieldOnCompletionLimit(awaitTrampoline ())
+                                .Invoke(&sm)
+
+                        if __stack_go2 then
+                            ExceptionCache.trim sm.Data.Error sm.Data.NoBounce
+                            Trampoline.trust ()
+                            MethodBuilder.SetException(&sm.Data.MethodBuilder, sm.Data.Error)
+                            Trampoline.clearTrust ()
+
+                Trampoline.exited ()
+            )
+
+        /// The resumption info of one start on the dynamic path. A cold value can start many times, so
+        /// each start must call this function and use its own resumption info.
+        let inline newResumptionInfo (initial: ColdTaskResumptionFunc<'T>) =
+            { new TrampolinedResumptionInfo<ColdTaskStateMachineData<'T>>(initial) with
+                member _.Await(sm, awaiter) =
+                    let mutable awaiter = awaiter
+                    MethodBuilder.AwaitOnCompleted(&sm.Data.MethodBuilder, &awaiter, &sm)
+
+                member _.SetResult(sm) =
+                    MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+
+                member _.SetException(sm, error) =
+                    MethodBuilder.SetException(&sm.Data.MethodBuilder, error)
+
+                member _.SetStateMachine(sm, state) =
+                    MethodBuilder.SetStateMachine(&sm.Data.MethodBuilder, state)
+            }
 
     /// Contains the coldTask computation expression builder.
     type ColdTaskBuilderBase() =
@@ -293,7 +390,9 @@ module ColdTasks =
             <| fun () ->
                 let mutable sm = ColdTaskStateMachine<'T>()
 
-                sm.ResumptionDynamicInfo <- TrampolinedCode.newResumptionInfo initialResumptionFunc
+                sm.ResumptionDynamicInfo <-
+                    ColdTaskTrampolinedCode.newResumptionInfo initialResumptionFunc
+
                 sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
                 sm.Data.MethodBuilder.Start(&sm)
                 sm.Data.MethodBuilder.Task
@@ -304,7 +403,7 @@ module ColdTasks =
                 __stateMachine<ColdTaskStateMachineData<'T>, ColdTask<'T>>
                     (MoveNextMethodImpl<_>(fun sm ->
                         __resumeAt sm.ResumptionPoint
-                        let __stack_fin = TrampolinedCode.moveNext(code).Invoke(&sm)
+                        let __stack_fin = ColdTaskTrampolinedCode.moveNext(code).Invoke(&sm)
 
                         __stack_fin
                         |> ignore
@@ -354,7 +453,7 @@ module ColdTasks =
                 __stateMachine<ColdTaskStateMachineData<'T>, ColdTask<'T>>
                     (MoveNextMethodImpl<_>(fun sm ->
                         __resumeAt sm.ResumptionPoint
-                        let __stack_fin = TrampolinedCode.moveNext(code).Invoke(&sm)
+                        let __stack_fin = ColdTaskTrampolinedCode.moveNext(code).Invoke(&sm)
 
                         __stack_fin
                         |> ignore

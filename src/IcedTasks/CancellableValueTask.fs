@@ -57,10 +57,10 @@ module CancellableValueTasks =
                     ValueTask.FromCanceled<_>(ct)
                 else
                     let mutable sm = CancellableTaskBaseStateMachine<'T, _>()
-                    sm.Data.Context <- ct
+                    sm.Data.CancellationToken <- ct
 
                     sm.ResumptionDynamicInfo <-
-                        TrampolinedCode.newResumptionInfo initialResumptionFunc
+                        CancellableTaskTrampolinedCode.newResumptionInfo initialResumptionFunc
 
                     sm.Data.MethodBuilder <- AsyncValueTaskMethodBuilder<'T>.Create()
                     sm.Data.MethodBuilder.Start(&sm)
@@ -72,7 +72,7 @@ module CancellableValueTasks =
                 __stateMachine<CancellableTaskBaseStateMachineData<'T, _>, CancellableValueTask<'T>>
                     (MoveNextMethodImpl<_>(fun sm ->
                         __resumeAt sm.ResumptionPoint
-                        let __stack_fin = TrampolinedCode.moveNext(code).Invoke(&sm)
+                        let __stack_fin = CancellableTaskTrampolinedCode.moveNext(code).Invoke(&sm)
 
                         __stack_fin
                         |> ignore
@@ -88,7 +88,7 @@ module CancellableValueTasks =
                                 ValueTask.FromCanceled<_>(ct)
                             else
                                 let mutable sm = sm
-                                sm.Data.Context <- ct
+                                sm.Data.CancellationToken <- ct
 
                                 sm.Data.MethodBuilder <- AsyncValueTaskMethodBuilder<'T>.Create()
 
