@@ -298,21 +298,24 @@ type TrampolinedStart<'Arg, 'Result>() =
             trampoline.Drain()
 
     /// A start from user code. The caller can block on the result, so the start must not leave work in an
-    /// enclosing trampoline: it owns the trampoline, or a fresh one, and drains it before it returns.
-    /// This start stays on the current thread and stack, so recursion through it can overflow the stack.
+    /// enclosing trampoline. When no trampoline runs, it owns the trampoline and drains it before it
+    /// returns. When a trampoline runs, the start opens an isolation level, and the start itself is the
+    /// first frame of that level. If the code bounces, the level gets its own trampoline (see bounceNow),
+    /// and the exit of the start drains it. This start stays on the current thread and stack, so
+    /// recursion through it can overflow the stack.
     override this.Invoke(arg) =
         let trampoline = Trampoline.current ()
 
         if not trampoline.Running then
             this.RunAsOwner(trampoline, arg, false)
         else
-            let isolated = Trampoline(StartOwned)
-            Trampoline.Install isolated
+            trampoline.OpenLevel()
 
             try
-                this.RunAsOwner(isolated, arg, false)
+                this.Run(trampoline, arg, false)
             finally
-                Trampoline.Install trampoline
+                Trampoline.exited ()
+                |> ignore
 
     /// A start from a builder bind. The binder awaits the result, so the start may bounce.
     member this.StartNested(arg: 'Arg) : 'Result =

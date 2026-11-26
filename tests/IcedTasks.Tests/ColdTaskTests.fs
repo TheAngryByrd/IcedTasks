@@ -1390,6 +1390,41 @@ module ColdTaskTests =
                     "The resuming code must not block"
 
                 Expect.equal result (Some depth) "The waiter must return its result"
+            testCase "A start from user code that bounces does not block its caller"
+            <| fun () ->
+                // The outer start calls the inner value as a function, while its own trampoline runs.
+                // The inner code recurses deep enough to bounce. If the bounces go to the outer
+                // trampoline, only the end of the outer start drains them, so the blocking GetResult
+                // never returns.
+                let rec loop (n: int) : ColdTask<int> =
+                    coldTask {
+                        if n = 0 then
+                            return 0
+                        else
+                            let! v = loop (n - 1)
+                            return v + 1
+                    }
+
+                let depth = 100_000
+                let mutable result = None
+
+                // A new thread has no SynchronizationContext, so the starts can bounce.
+                let thread =
+                    Threading.Thread(fun () ->
+                        let outer =
+                            coldTask {
+                                let pending = (loop depth) ()
+                                return pending.GetAwaiter().GetResult()
+                            }
+
+                        result <- Some((outer ()).GetAwaiter().GetResult())
+                    )
+
+                thread.IsBackground <- true
+                thread.Start()
+
+                Expect.isTrue (thread.Join(TimeSpan.FromSeconds 30.)) "The caller must not block"
+                Expect.equal result (Some depth) "The start must return its result"
             testCase "A shallow failure keeps each frame in its stack trace"
             <| fun () ->
                 let trace = failureTrace 6
