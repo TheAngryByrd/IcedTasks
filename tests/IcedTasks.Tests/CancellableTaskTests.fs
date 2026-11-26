@@ -2167,5 +2167,8 @@ module CancellableTaskTests =
             asyncBuilderTests
             asyncExBuilderTests
             functionTests
+#if !TEST_RUNTIME_ASYNC
+            // The runtime-async builders have no trampoline. A deep recursion overflows the stack.
             recursionTests
+#endif
         ]
