@@ -2,9 +2,29 @@
 
 Each resumable builder has a `Run` member with two paths. The base builders have no `Run`. Each derived builder adds `Run` and `RunDynamic`. See [and! and MergeSources](and-bang-merge-sources.md) for where `MergeSources` is defined.
 
-- Static path: `Run` checks `if __useResumableCode then __stateMachine<...>(MoveNextMethodImpl)(SetStateMachineMethodImpl)(AfterCode)`. The compiler makes a struct state machine.
-- Dynamic path: otherwise `Run` calls `static member RunDynamic`. `RunDynamic` makes a `...ResumptionDynamicInfo` object expression with `MoveNext` and `SetStateMachine`.
+- Static path: `Run` checks `if __useResumableCode then __stateMachine<...>(MoveNextMethodImpl)(SetStateMachineMethodImpl)(AfterCode)`. The compiler makes a struct state machine. A hot builder has its own `MoveNext` body. The cold builders use one body for each data type, and a builder supplies only `SetStateMachine` and the start in `AfterCode`:
+  - `ColdTaskTrampolinedCode.moveNext` (`ColdTask.fs`) for `coldTask` and `backgroundColdTask`, and `CancellableTaskTrampolinedCode.moveNext` (`CancellableTaskBuilderBase.fs`) for the cancellable builders. Each body holds the trampoline hooks and the start and completion bounces. The two bodies are copies, because each data type keeps its 0.11.9 layout ([ADR 0016](../../adr/0016-keep-the-0-11-9-state-machine-data-types.md)). A change to one copy needs the same change to the other copy.
+- Dynamic path: otherwise `Run` calls `static member RunDynamic`. A hot builder's `RunDynamic` makes a `...ResumptionDynamicInfo` object expression with `MoveNext` and `SetStateMachine`. The cold builders' `RunDynamic` keeps only the start code. A base class holds the shared `MoveNext`, and a builder overrides only the method builder calls:
+  - `TrampolinedResumptionInfo<_>` (`Trampoline.fs`) for the cold builders (see [recursion and tail calls](../plans/recursion-and-tail-calls.md)). `ColdTaskTrampolinedCode.newResumptionInfo` and `CancellableTaskTrampolinedCode.newResumptionInfo` make it.
 - The dynamic `MoveNext` uses `MethodBuilder.AwaitOnCompleted` with the awaiter as `ICriticalNotifyCompletion`. The static `Bind` members of `TaskBuilderBase` and `CancellableTaskBuilderBase` call `MethodBuilder.AwaitUnsafeOnCompletedTyped`. See [Suspension and the awaiter type](#suspension-and-the-awaiter-type).
+
+```fsharp
+// src/IcedTasks/CancellableTask.fs (CancellableTaskBuilder.Run, static path)
+                    (MoveNextMethodImpl<_>(fun sm ->
+                        __resumeAt sm.ResumptionPoint
+                        let __stack_fin = CancellableTaskTrampolinedCode.moveNext(code).Invoke(&sm)
+
+                        __stack_fin
+                        |> ignore
+                    ))
+```
+
+Rules for the helpers:
+
+- The `MoveNextMethodImpl` lambda and `__resumeAt` stay in `Run`. A helper that returns the whole lambda fails with FS3402: `__stateMachine` must see the lambda at the call site, and `__resumeAt` is not valid in a function of its own.
+- Bind the helper result to a `__stack_` local, then ignore the local. `CancellableTaskTrampolinedCode.moveNext(code).Invoke(&sm) |> ignore` does not compile statically: each `Run` that the library itself uses (the `MergeSources` members) fails with FS3401 and FS0073.
+- The helpers return `bool` for the same reason that `Trampoline.exited` does: `MoveNext` must not end with a call to a unit function (see [recursion and tail calls](../plans/recursion-and-tail-calls.md)).
+- A helper has no hoisted local, only `__stack_` locals. The compiler clears a hoisted local at the end of its `let` scope. In a helper that scope ends before `MoveNext` returns, so the clear also runs when `MoveNext` suspends. The clear erases the value that the resumption needs, and it writes to the state machine after `exited ()`. So the state that crosses a bounce is in data fields: `Error` and `NoBounce` on `ColdTaskStateMachineData` and `CancellableTaskBaseStateMachineData`. Check: in the IL of a consuming assembly, no `stfld` comes after the last `call exited` in a `MoveNext`.
 
 ## Hot and cold
 
@@ -23,15 +43,17 @@ A hot builder calls `MethodBuilder.Start` in `AfterCode` and returns the task. A
                     ))
 ```
 
+Each cold builder's value is a `TrampolinedStart`. The static `Run` and `RunDynamic` both make it with `TrampolinedStart.create`. A call from user code is an immediate start, and a `Source` bind is a nested start. See [recursion and tail calls](../plans/recursion-and-tail-calls.md).
+
 ## Multi-start invariant
 
-Each start of a cold value must use its own state machine and its own resumption info. The dynamic `Bind` stores the continuation of the running start in the resumption info. If two starts share it, the second start resumes the first start and does not run the body again (PR #67, issue #65). `RunDynamic` thus makes both objects inside the start function:
+Each start of a cold value must use its own state machine and its own resumption info. The dynamic `Bind` stores the continuation of the running start in the resumption info. If two starts share it, the second start resumes the first start and does not run the body again (PR #67, issue #65). `RunDynamic` thus makes both objects inside the start function. The initial resumption function stays outside it, so a start allocates no delegate. `newResumptionInfo` thus takes that function as an argument:
 
 ```fsharp
 // src/IcedTasks/ColdTask.fs (ColdTaskBuilder.RunDynamic)
             fun () ->
                 let mutable sm = ColdTaskStateMachine<'T>()
-                sm.ResumptionDynamicInfo <- newResumptionInfo ()
+                sm.ResumptionDynamicInfo <- ColdTaskTrampolinedCode.newResumptionInfo initialResumptionFunc
                 sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
                 sm.Data.MethodBuilder.Start(&sm)
                 sm.Data.MethodBuilder.Task

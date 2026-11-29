@@ -10,19 +10,21 @@
 - A builder member that a builder needs for type inference goes on the builder type, not in an extension module. The code comment says "on the real type to allow type inference to work" (`src/IcedTasks/CancellableTask.fs`).
 - Each resumable builder has a static path and a dynamic path. A change to one path needs the same change to the other. See [run and start paths](builders/run-and-start-paths.md).
 - Do not put `[<InlineIfLambda>]` on resumable code parameters, such as `task1` and `task2` in `Combine` and `computation` in `TryWith`. Plain lambda parameters, such as `guard` and `compensation`, have it. Commit d89d479 removed it from resumable code: "This was causing excessive compile times without any performance benefits".
+- Do not copy a `MoveNext` body into a new cold builder. Use the `moveNext` of its data type: `ColdTaskTrampolinedCode` or `CancellableTaskTrampolinedCode`. A change to one of these two copies needs the same change to the other copy. See [run and start paths](builders/run-and-start-paths.md).
+- Keep the 0.11.9 fields of `ColdTaskStateMachineData` and `CancellableTaskBaseStateMachineData`. Do not make them type abbreviations: an abbreviation changes the compiled signature of each builder member ([ADR 0016](../adr/0016-keep-the-0-11-9-state-machine-data-types.md)).
 - Complete a struct method builder in place. In unoptimized code, an SRTP call `builder.SetResult()` on a `byref<'Builder>` completes a copy of the builder, so the task never completes when the body finishes before its first await. `MethodBuilder.SetResult` and `MethodBuilder.get_Task` in `TaskLike.fs` use explicit trait calls, such as `(^Builder: (member SetResult: unit -> unit) builder)`, which act on the builder in place. The calls with an argument, such as `SetResult(&builder, result)`, do not copy.
 - Read `GetResult` of a completed non-generic `ValueTask` (`vtask.GetAwaiter().GetResult()`). `AsyncEx.AwaitValueTask`, `Async.AwaitValueTask`, and both `ofUnit` functions do this.
 - Do not add an assembly-level `AutoOpen`, and keep each builder module in `namespace IcedTasks`. The polyfill modules stay in `IcedTasks.Polyfill.Task` and `IcedTasks.Polyfill.Async`. Do not change the compile order of the builder files: it selects which module function `open IcedTasks` gives for a reused name. A new public API entry goes in `tests/IcedTasks.Tests/PublicApi/additions-<tfm>.txt`. Do not edit the `IcedTasks-0.11.9-<tfm>.txt` files ([ADR 0014](../adr/0014-restore-autoopen-modules-in-icedtasks-namespace.md)).
 - Call `SetException` outside the `try ... with` unwind. The code links roslyn issue 26567 for this rule.
 
 ```fsharp
-// src/IcedTasks/CancellableTask.fs
-                        with exn ->
-                            __stack_exn <- exn
-                        // Run SetException outside the stack unwind, see https://github.com/dotnet/roslyn/issues/26567
-                        match __stack_exn with
-                        | null -> ()
-                        | exn -> MethodBuilder.SetException(&sm.Data.MethodBuilder, exn)
+// src/IcedTasks/Task.fs (TaskBuilder.Run)
+            with exn ->
+                __stack_exn <- exn
+            // Run SetException outside the stack unwind, see https://github.com/dotnet/roslyn/issues/26567
+            match __stack_exn with
+            | null -> ()
+            | exn -> MethodBuilder.SetException(&sm.Data.MethodBuilder, exn)
 ```
 
 ## Gotchas
