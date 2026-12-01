@@ -1,0 +1,67 @@
+# Tail calls in cancellableTask
+
+A tail `return!` of a `cancellableTask` value is a tail call in the `net10.0` and later builds. It exists only under `#if NET10_0_OR_GREATER` (state machine) and `#if NET11_0_OR_GREATER` (runtime async). The consumer must compile with F# 10 or later, because the compiler calls `ReturnFromFinal` only for a `return!` in tail position. Human docs: `docsSrc/Explanations/Tail-calls-in-cancellableTask.md`.
+
+| File | Contents |
+|---|---|
+| `CancellableTaskTailCall.fs` | `TailCallableCancellableTask<'T>`, `CancellableTaskTailCallDepth` (setting, `Bind`, `HasStackRoom`), `CancellableTaskTailCall<'T>.Call` (the loop on each thread), `CancellableTaskSource<'T>` |
+| `CancellableTaskBuilderBase.fs` | data fields `TailCallPromise`, `IsTailCall`, `TailDepth` |
+| `CancellableTask.fs` | `Run`/`RunDynamic` return an object expression with `Invoke`, `InvokeAtDepth`, `StartTailCall`. `Source` returns the struct. Module `CancellableTaskTailCallExtensions` has `ReturnFromFinal`, `ReturnFrom`, `Bind`, `BindReturn`, `MergeSources` for the struct. |
+| `RuntimeTailCall.fs` | `RuntimeTailCallable<'T>`, `RuntimeTailCallState` (per thread), `RuntimeTailCallHandoff<'T>`, `RuntimeTailCallDriver<'T>.Drive`, `RuntimeCancellableTaskSource<'T>` |
+| `RuntimeCancellableTask.fs` | `RuntimeCancellableTaskBuilder.Run` and module `RuntimeTailCallExtensions` |
+
+## Decision flow
+
+```mermaid
+flowchart TD
+    rff["ReturnFromFinal(source)"] --> isCt{"callee is a cancellableTask from Run?"}
+    isCt -- no --> bind["await, as ReturnFrom"]
+    isCt -- yes --> cond{"already handed over, or TailDepth >= Bind, or stack low?"}
+    cond -- no --> deeper["InvokeAtDepth(ct, depth + 1), await (frame kept)"]
+    cond -- yes --> hand["promise = MethodBuilder copy, Call(callee, ct, promise)"]
+    hand --> loop["loop on the thread starts each next step"]
+```
+
+```fsharp
+// src/IcedTasks/CancellableTask.fs (CancellableTaskTailCallExtensions, simplified)
+match box source.CancellableTask with
+| :? TailCallableCancellableTask<'T> as callee when
+    sm.Data.IsTailCall || sm.Data.TailDepth >= CancellableTaskTailCallDepth.Bind
+    || not (CancellableTaskTailCallDepth.HasStackRoom()) ->
+    sm.Data.ThrowIfCancellationRequested()
+    if not sm.Data.IsTailCall then
+        sm.Data.MethodBuilder.Task |> ignore
+        sm.Data.TailCallPromise <- sm.Data.MethodBuilder
+    CancellableTaskTailCall<'T>.Call(callee, sm.Data.CancellationToken, sm.Data.TailCallPromise)
+    false
+| :? TailCallableCancellableTask<'T> as callee ->
+    this.ReturnFrom(fun ct -> Awaitable.GetTaskAwaiter(callee.InvokeAtDepth(ct, sm.Data.TailDepth + 1))).Invoke(&sm)
+| _ -> this.ReturnFrom(fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct)).Invoke(&sm)
+```
+
+## Invariants
+
+- The step that hands over completes nothing. The last step completes the promise with `SetResult` or `SetException`, so the caller sees one task with the original exception or `OperationCanceledException`.
+- `Call` names the chain by the promise task. A second `Call` for the same chain on the same thread only records the callee. A step that suspends ends the loop. Its tail call later makes a new loop on the thread where it resumes.
+- The loop captures the `ExecutionContext` at each hand-over and restores it before the next step, and restores the entry context at the end.
+- `CancellableTaskTailCallDepth.Bind` is read one time: `AppContext` `IcedTasks.CancellableTask.TailCallBindDepth`, then the environment variable `IcedTasks__CancellableTask__TailCallBindDepth`, then 64. An incorrect value gives 64.
+- Runtime async: `ReturnFromFinal` writes `RuntimeTailCallState.Current.Next`, and `Run` reads it in the same synchronous part of the same method. `Run` reads `RuntimeTailCallState.Current` again after the body, because the body can continue on another thread. The next body reads `Depth` and `Handoff` in its first statement.
+- Runtime async: `Run` is one closure with one parameter, and its whole body is one `__runtimeAsyncReturn` block. A block inside an `if`, a delegate, or an object expression makes F# allocate a closure on each call.
+
+## API and binary compatibility
+
+- The F# member `Source(CancellationToken -> Task<'T>)` returns `CancellableTaskSource<'T>`. A second member `SourceAwaiter` with `[<CompiledName("Source")>]` keeps the 0.11.9 IL method `Source(...) : FSharpFunc<CancellationToken,TaskAwaiter<i>>`. Debug consumers compiled against 0.11.9 call that IL method from each `let!` (MissingMethodException without it). F# name lookup never finds `SourceAwaiter`, and a member reference includes the return type, so each consumer binds to the method that it was compiled against.
+- The runtime-async `Source` has `[<NoDynamicInvocation>]`, so Debug consumers inline it. It needs no alias.
+- The new overloads live in an AutoOpen extension module. As intrinsic members they make the existing `MergeSources` bodies fail with FS0041.
+
+## Lessons
+
+- `[<TailCall>]` (FS3569) checks the code after inline expansion. Each inline builder member wraps the callee in a lambda, so it warns on each `return!`.
+- A curried or wrapped callee (`return! f n ct`, `CancellableTask.map`) is not a `TailCallableCancellableTask`, so it awaits.
+- Hot `Task` sources have started, so they cannot hand over.
+
+## Tests
+
+`tests/IcedTasks.Tests/CancellableTaskTailCallTests.fs` runs in `IcedTasks.Tests` (state machine, net10.0 and net11.0) and in `IcedTasks.Tests.RuntimeAsync` (`TEST_RUNTIME_ASYNC`). Frame-count tests run on a 64 MB stack, and each deep run first checks that the stack is bounded, so a regression fails the test and does not crash the host.
+
+Related: [run and start paths](run-and-start-paths.md), [runtime task](runtime-task.md), [cancellation flow](cancellation-flow.md), [namespaces and TFMs](namespaces-and-tfms.md).

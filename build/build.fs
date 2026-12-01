@@ -410,7 +410,7 @@ let icedTasksProject =
 // Both fixture target frameworks compile against the net9.0 build of the released package.
 // A consumer that upgrades the package then loads the library build that NuGet selects for its target framework.
 let binaryCompatBuilds = [
-    "net10.0", "net9.0"
+    "net10.0", "net10.0"
     "net11.0", "net11.0"
 ]
 

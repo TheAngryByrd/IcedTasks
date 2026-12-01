@@ -61,30 +61,101 @@ module CancellableTasks =
                             let step = info.ResumptionFunc.Invoke(&sm)
 
                             if step then
+#if NET10_0_OR_GREATER
+                                if sm.Data.IsTailCall then
+                                    MethodBuilder.SetResult(
+                                        &sm.Data.TailCallPromise,
+                                        sm.Data.Result
+                                    )
+                                else
+                                    MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+#else
                                 MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+#endif
                             else
                                 match sm.ResumptionDynamicInfo.ResumptionData with
                                 | :? ICriticalNotifyCompletion as awaiter ->
                                     let mutable awaiter = awaiter
+#if NET10_0_OR_GREATER
+#else
                                     // assert not (isNull awaiter)
+#endif
                                     MethodBuilder.AwaitOnCompleted(
                                         &sm.Data.MethodBuilder,
                                         &awaiter,
                                         &sm
                                     )
+#if NET10_0_OR_GREATER
+                                // A step that made a tail call has no awaiter. The callee completes the chain.
+                                | _ -> ()
+#else
                                 | awaiter -> assert not (isNull awaiter)
+#endif
 
                         with exn ->
                             savedExn <- exn
                         // Run SetException outside the stack unwind, see https://github.com/dotnet/roslyn/issues/26567
                         match savedExn with
                         | null -> ()
+#if NET10_0_OR_GREATER
+                        | exn ->
+                            if sm.Data.IsTailCall then
+                                MethodBuilder.SetException(&sm.Data.TailCallPromise, exn)
+                            else
+                                MethodBuilder.SetException(&sm.Data.MethodBuilder, exn)
+#else
                         | exn -> MethodBuilder.SetException(&sm.Data.MethodBuilder, exn)
+#endif
 
                     member _.SetStateMachine(sm, state) =
                         MethodBuilder.SetStateMachine(&sm.Data.MethodBuilder, state)
                 }
 
+#if NET10_0_OR_GREATER
+            let task =
+                { new TailCallableCancellableTask<'T>() with
+                    member _.Invoke(ct) =
+                        if ct.IsCancellationRequested then
+                            Task.FromCanceled<_>(ct)
+                        else
+                            let mutable sm = CancellableTaskBaseStateMachine<'T, _>()
+                            sm.Data.CancellationToken <- ct
+                            sm.ResumptionDynamicInfo <- newResumptionInfo ()
+                            sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
+                            sm.Data.MethodBuilder.Start(&sm)
+                            sm.Data.MethodBuilder.Task
+
+                    member _.InvokeAtDepth(ct, depth) =
+                        if ct.IsCancellationRequested then
+                            Task.FromCanceled<_>(ct)
+                        else
+                            let mutable sm = CancellableTaskBaseStateMachine<'T, _>()
+                            sm.Data.CancellationToken <- ct
+                            sm.Data.TailDepth <- depth
+                            sm.ResumptionDynamicInfo <- newResumptionInfo ()
+                            sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
+                            sm.Data.MethodBuilder.Start(&sm)
+                            sm.Data.MethodBuilder.Task
+
+                    member _.StartTailCall(ct, promise) =
+                        let mutable sm = CancellableTaskBaseStateMachine<'T, _>()
+                        sm.Data.CancellationToken <- ct
+                        sm.Data.TailCallPromise <- promise
+                        sm.Data.IsTailCall <- true
+
+                        if ct.IsCancellationRequested then
+                            MethodBuilder.SetException(
+                                &sm.Data.TailCallPromise,
+                                TaskCanceledException(Task.FromCanceled<'T>(ct))
+                            )
+                        else
+                            sm.ResumptionDynamicInfo <- newResumptionInfo ()
+                            sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
+                            sm.Data.MethodBuilder.Start(&sm)
+                }
+
+            unbox<CancellableTask<'T>> (box task)
+#else
             fun (ct) ->
                 if ct.IsCancellationRequested then
                     Task.FromCanceled<_>(ct)
@@ -95,6 +166,7 @@ module CancellableTasks =
                     sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
                     sm.Data.MethodBuilder.Start(&sm)
                     sm.Data.MethodBuilder.Task
+#endif
 
 
         /// Hosts the task code in a state machine and starts the task.
@@ -110,13 +182,31 @@ module CancellableTasks =
                             let __stack_code_fin = code.Invoke(&sm)
 
                             if __stack_code_fin then
+#if NET10_0_OR_GREATER
+                                if sm.Data.IsTailCall then
+                                    MethodBuilder.SetResult(
+                                        &sm.Data.TailCallPromise,
+                                        sm.Data.Result
+                                    )
+                                else
+                                    MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+#else
                                 MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+#endif
                         with exn ->
                             __stack_exn <- exn
                         // Run SetException outside the stack unwind, see https://github.com/dotnet/roslyn/issues/26567
                         match __stack_exn with
                         | null -> ()
+#if NET10_0_OR_GREATER
+                        | exn ->
+                            if sm.Data.IsTailCall then
+                                MethodBuilder.SetException(&sm.Data.TailCallPromise, exn)
+                            else
+                                MethodBuilder.SetException(&sm.Data.MethodBuilder, exn)
+#else
                         | exn -> MethodBuilder.SetException(&sm.Data.MethodBuilder, exn)
+#endif
                     //-- RESUMABLE CODE END
                     ))
                     (SetStateMachineMethodImpl<_>(fun sm state ->
@@ -125,6 +215,56 @@ module CancellableTasks =
                     (AfterCode<_, _>(fun sm ->
                         let sm = sm
 
+#if NET10_0_OR_GREATER
+                        let task =
+                            { new TailCallableCancellableTask<'T>() with
+                                member _.Invoke(ct) =
+                                    if ct.IsCancellationRequested then
+                                        Task.FromCanceled<_>(ct)
+                                    else
+                                        let mutable sm = sm
+                                        sm.Data.CancellationToken <- ct
+
+                                        sm.Data.MethodBuilder <-
+                                            AsyncTaskMethodBuilder<'T>.Create()
+
+                                        sm.Data.MethodBuilder.Start(&sm)
+                                        sm.Data.MethodBuilder.Task
+
+                                member _.InvokeAtDepth(ct, depth) =
+                                    if ct.IsCancellationRequested then
+                                        Task.FromCanceled<_>(ct)
+                                    else
+                                        let mutable sm = sm
+                                        sm.Data.CancellationToken <- ct
+                                        sm.Data.TailDepth <- depth
+
+                                        sm.Data.MethodBuilder <-
+                                            AsyncTaskMethodBuilder<'T>.Create()
+
+                                        sm.Data.MethodBuilder.Start(&sm)
+                                        sm.Data.MethodBuilder.Task
+
+                                member _.StartTailCall(ct, promise) =
+                                    let mutable sm = sm
+                                    sm.Data.CancellationToken <- ct
+                                    sm.Data.TailCallPromise <- promise
+                                    sm.Data.IsTailCall <- true
+
+                                    if ct.IsCancellationRequested then
+                                        MethodBuilder.SetException(
+                                            &sm.Data.TailCallPromise,
+                                            TaskCanceledException(Task.FromCanceled<'T>(ct))
+                                        )
+                                    else
+                                        sm.Data.MethodBuilder <-
+                                            AsyncTaskMethodBuilder<'T>.Create()
+
+                                        sm.Data.MethodBuilder.Start(&sm)
+                            }
+
+                        unbox<CancellableTask<'T>> (box task)
+#else
                         fun (ct) ->
                             if ct.IsCancellationRequested then
                                 Task.FromCanceled<_>(ct)
@@ -134,15 +274,32 @@ module CancellableTasks =
                                 sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
                                 sm.Data.MethodBuilder.Start(&sm)
                                 sm.Data.MethodBuilder.Task
+#endif
                     ))
             else
                 CancellableTaskBuilder.RunDynamic(code)
 
         /// Specify a Source of CancellationToken -> Task<_> on the real type to allow type inference to work
+#if NET10_0_OR_GREATER
+        member inline _.Source(x: CancellationToken -> Task<'T>) : CancellableTaskSource<'T> = {
+            CancellableTask = x
+        }
+
+        /// <summary>Converts a CancellableTask to a function that returns its awaiter.</summary>
+        /// <remarks>Code compiled against 0.11.9 without optimization calls this method by its compiled name <c>Source</c>.
+        /// Computation expressions use <c>Source</c>, which returns <see cref="T:IcedTasks.CancellableTaskSource`1"/>.</remarks>
+        [<CompiledName("Source");
+          System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
+        member inline _.SourceAwaiter
+            ([<InlineIfLambda>] x: CancellationToken -> Task<_>)
+            : CancellationToken -> TaskAwaiter<_> =
+            fun ct -> Awaitable.GetTaskAwaiter(x ct)
+#else
         member inline _.Source
             ([<InlineIfLambda>] x: CancellationToken -> Task<_>)
             : CancellationToken -> Awaiter<TaskAwaiter<_>, _> =
             fun ct -> Awaitable.GetTaskAwaiter(x ct)
+#endif
 
         [<NoEagerConstraintApplication>]
         member inline this.MergeSources
@@ -150,7 +307,11 @@ module CancellableTasks =
                 [<InlineIfLambda>] left: CancellationToken -> 'Awaiter1,
                 [<InlineIfLambda>] right: CancellationToken -> 'Awaiter2
             ) =
+#if NET10_0_OR_GREATER
+            CancellableTaskSource.ToAwaiter(
+#else
             this.Source(
+#endif
                 this.Run(
                     this.Bind(
                         (fun ct -> this.Source(ValueTask<_> ct)),
@@ -171,7 +332,11 @@ module CancellableTasks =
         member inline this.MergeSources
             (left: 'Awaiter1, [<InlineIfLambda>] right: CancellationToken -> 'Awaiter2)
             =
+#if NET10_0_OR_GREATER
+            CancellableTaskSource.ToAwaiter(
+#else
             this.Source(
+#endif
                 this.Run(
                     this.Bind(
                         (fun ct -> this.Source(ValueTask<_> ct)),
@@ -192,7 +357,11 @@ module CancellableTasks =
             ([<InlineIfLambda>] left: CancellationToken -> 'Awaiter1, right: 'Awaiter2)
             =
 
+#if NET10_0_OR_GREATER
+            CancellableTaskSource.ToAwaiter(
+#else
             this.Source(
+#endif
                 this.Run(
                     this.Bind(
                         (fun ct -> this.Source(ValueTask<_> ct)),
@@ -210,7 +379,11 @@ module CancellableTasks =
 
         [<NoEagerConstraintApplication>]
         member inline this.MergeSources(left: 'Awaiter1, right: 'Awaiter2) =
+#if NET10_0_OR_GREATER
+            CancellableTaskSource.ToAwaiter(
+#else
             this.Source(
+#endif
                 this.Run(
                     this.Bind(
                         left,
@@ -218,6 +391,146 @@ module CancellableTasks =
                     )
                 )
             )
+#if NET10_0_OR_GREATER
+
+
+    /// Members that make a CancellableTask source and a tail return! work in cancellableTask.
+    [<AutoOpen>]
+    module CancellableTaskTailCallExtensions =
+
+        type CancellableTaskBuilder with
+            /// <summary>Continues a tail <c>return!</c> of a CancellableTask in place when the callee
+            /// comes from <c>cancellableTask</c>. Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
+            /// <remarks>F# 10 calls this member for a <c>return!</c> in a tail position.</remarks>
+            member inline this.ReturnFromFinal
+                (source: CancellableTaskSource<'T>)
+                : CancellableTaskBaseCode<'T, 'T, AsyncTaskMethodBuilder<'T>> =
+                CancellableTaskBaseCode<'T, 'T, AsyncTaskMethodBuilder<'T>>(fun sm ->
+                    match box source.CancellableTask with
+                    | :? TailCallableCancellableTask<'T> as callee when
+                        sm.Data.IsTailCall
+                        || sm.Data.TailDepth
+                           >= CancellableTaskTailCallDepth.Bind
+                        || not (CancellableTaskTailCallDepth.HasStackRoom())
+                        ->
+                        sm.Data.ThrowIfCancellationRequested()
+
+                        if not sm.Data.IsTailCall then
+                            // The chain completes the task of this step, so the task must exist before the copy.
+                            sm.Data.MethodBuilder.Task
+                            |> ignore
+
+                            sm.Data.TailCallPromise <- sm.Data.MethodBuilder
+
+                        CancellableTaskTailCall<'T>
+                            .Call(callee, sm.Data.CancellationToken, sm.Data.TailCallPromise)
+
+                        false
+                    | :? TailCallableCancellableTask<'T> as callee ->
+                        let depth =
+                            sm.Data.TailDepth
+                            + 1
+
+                        this
+                            .ReturnFrom(fun ct ->
+                                Awaitable.GetTaskAwaiter(callee.InvokeAtDepth(ct, depth))
+                            )
+                            .Invoke(&sm)
+                    | _ ->
+                        this
+                            .ReturnFrom(fun ct ->
+                                Awaitable.GetTaskAwaiter(source.CancellableTask ct)
+                            )
+                            .Invoke(&sm)
+                )
+
+            /// <summary>Delegates to the input computation. F# 10 calls this member for a tail <c>return!</c>.</summary>
+            [<NoEagerConstraintApplication>]
+            member inline this.ReturnFromFinal
+                ([<InlineIfLambda>] getAwaiter: CancellationToken -> 'Awaiter)
+                =
+                this.ReturnFrom(getAwaiter)
+
+            /// <summary>Delegates to the input computation. F# 10 calls this member for a tail <c>return!</c>.</summary>
+            [<NoEagerConstraintApplication>]
+            member inline this.ReturnFromFinal(awaiter: 'Awaiter) = this.ReturnFrom(awaiter)
+
+            /// <summary>Delegates to the input computation.</summary>
+            member inline this.ReturnFrom(source: CancellableTaskSource<'T>) =
+                this.ReturnFrom(fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct))
+
+            /// <summary>Binds the result of a CancellableTask.</summary>
+            member inline this.Bind
+                (
+                    source: CancellableTaskSource<'TResult1>,
+                    continuation:
+                        'TResult1 -> CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder>
+                ) : CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder> =
+                this.Bind(
+                    (fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct)),
+                    continuation
+                )
+
+            /// <summary>Maps the result of a CancellableTask.</summary>
+            member inline this.BindReturn
+                (
+                    source: CancellableTaskSource<'TResult1>,
+                    [<InlineIfLambda>] mapper: 'TResult1 -> 'TResult2
+                ) =
+                this.BindReturn(
+                    (fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct)),
+                    mapper
+                )
+
+            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+            member inline this.MergeSources
+                (left: CancellableTaskSource<'T1>, right: CancellableTaskSource<'T2>)
+                =
+                this.MergeSources(
+                    (fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)),
+                    (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct))
+                )
+
+            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+            [<NoEagerConstraintApplication>]
+            member inline this.MergeSources
+                (
+                    left: CancellableTaskSource<'T1>,
+                    [<InlineIfLambda>] right: CancellationToken -> 'Awaiter2
+                ) =
+                this.MergeSources(
+                    (fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)),
+                    right
+                )
+
+            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+            [<NoEagerConstraintApplication>]
+            member inline this.MergeSources
+                (
+                    [<InlineIfLambda>] left: CancellationToken -> 'Awaiter1,
+                    right: CancellableTaskSource<'T2>
+                ) =
+                this.MergeSources(
+                    left,
+                    (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct))
+                )
+
+            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+            [<NoEagerConstraintApplication>]
+            member inline this.MergeSources(left: CancellableTaskSource<'T1>, right: 'Awaiter2) =
+                this.MergeSources(
+                    (fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)),
+                    right
+                )
+
+            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+            [<NoEagerConstraintApplication>]
+            member inline this.MergeSources(left: 'Awaiter1, right: CancellableTaskSource<'T2>) =
+                this.MergeSources(
+                    left,
+                    (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct))
+                )
+#endif
 
 
     /// Contains methods to build CancellableTasks using the F# computation expression syntax

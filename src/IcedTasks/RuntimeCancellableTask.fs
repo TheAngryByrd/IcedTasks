@@ -470,6 +470,8 @@ module RuntimeCancellableTasks =
     open System.Threading
     open System.Threading.Tasks
     open Microsoft.FSharp.Core.CompilerServices.StateMachineHelpers
+    open Microsoft.FSharp.Core.CompilerServices
+    open IcedTasks
 
     /// <summary>Builds a cancellable task, <c>CancellationToken -> Task&lt;'T&gt;</c>, as a .NET runtime-async method.</summary>
     /// <remarks>
@@ -480,21 +482,179 @@ module RuntimeCancellableTasks =
         inherit RuntimeCancellableTaskBuilderBase()
 
         /// <summary>Returns a function that runs the computation as a runtime-async method with the token that it gets.</summary>
+        /// <remarks>A tail <c>return!</c> of a runtime-async <c>cancellableTask</c> is awaited here until the chain reaches
+        /// <c>CancellableTaskTailCallDepth.Bind</c> tail calls or the stack is low. After that, a driver runs the rest of the chain.</remarks>
         [<NoDynamicInvocation>]
         member inline _.Run
             ([<InlineIfLambda>] code: CancellationToken -> 'T)
             : CancellationToken -> Task<'T> =
-            fun ct ->
-                if ct.IsCancellationRequested then
-                    Task.FromCanceled<'T>(ct)
-                else
-                    __runtimeAsyncReturn (code ct)
+            let body =
+                fun (ct: CancellationToken) ->
+                    // The whole body is one runtime-async block: a block in a branch makes F# allocate a closure for each call.
+                    __runtimeAsyncReturn (
+                        let entry = RuntimeTailCallState.Current
+                        let depth = entry.Depth
+                        let handoff = entry.Handoff
+                        entry.Depth <- 0
+                        entry.Handoff <- null
 
-        /// <summary>Calls the cancellable task with the ambient token when the builder binds it.</summary>
+                        if ct.IsCancellationRequested then
+                            AsyncHelpers.Await(Task.FromCanceled<'T>(ct))
+                        else
+                            let result = code ct
+                            // The body can resume on another thread, so read the state of the current thread again.
+                            let state = RuntimeTailCallState.Current
+
+                            match state.Next with
+                            | null -> result
+                            | callee ->
+                                state.Next <- null
+                                let callee = callee :?> RuntimeTailCallable<'T>
+
+                                match handoff with
+                                | null ->
+                                    if
+                                        depth < CancellableTaskTailCallDepth.Bind
+                                        && CancellableTaskTailCallDepth.HasStackRoom()
+                                    then
+                                        state.Depth <- depth + 1
+                                        AsyncHelpers.Await(callee.Body ct)
+                                    else
+                                        AsyncHelpers.Await(
+                                            RuntimeTailCallDriver<'T>.Drive(callee, ct)
+                                        )
+                                | handoff ->
+                                    let handoff = handoff :?> RuntimeTailCallHandoff<'T>
+                                    handoff.Next <- box callee
+                                    handoff.Context <- ExecutionContext.Capture()
+                                    result
+                    )
+
+            RuntimeTailCallable<'T>(body)
+            |> box
+            |> unbox<CancellationToken -> Task<'T>>
+
+        /// <summary>Keeps the cancellable task as a source, so that a tail <c>return!</c> can find out if it comes from this builder.</summary>
         /// <remarks>This member is on the builder type so that type inference prefers <c>CancellationToken -> Task&lt;'T&gt;</c>.</remarks>
         [<NoDynamicInvocation>]
-        member inline _.Source([<InlineIfLambda>] cancellableTask: CancellationToken -> Task<'T>) =
-            WithToken(fun ct -> (cancellableTask ct).GetAwaiter())
+        member inline _.Source
+            (cancellableTask: CancellationToken -> Task<'T>)
+            : RuntimeCancellableTaskSource<'T> =
+            { CancellableTask = cancellableTask }
+
+    /// <summary>Members that make a CancellableTask source and a tail <c>return!</c> work in the runtime-async <c>cancellableTask</c>.</summary>
+    [<AutoOpen>]
+    module RuntimeTailCallExtensions =
+
+        type RuntimeCancellableTaskBuilder with
+
+            /// <summary>Puts a tail call to a runtime-async <c>cancellableTask</c> in the slot that <c>Run</c> reads.
+            /// Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
+            [<NoDynamicInvocation>]
+            member inline _.ReturnFromFinal
+                (source: RuntimeCancellableTaskSource<'T>)
+                : CancellationToken -> 'T =
+                fun ct ->
+                    ct.ThrowIfCancellationRequested()
+
+                    match box source.CancellableTask with
+                    | :? RuntimeTailCallable<'T> as callee ->
+                        RuntimeTailCallState.Current.Next <- box callee
+                        Unchecked.defaultof<'T>
+                    | _ -> RuntimeAwait.awaitAwaiter ((source.CancellableTask ct).GetAwaiter())
+
+            /// <summary>Delegates to <c>ReturnFrom</c>.</summary>
+            [<NoDynamicInvocation>]
+            member inline this.ReturnFromFinal([<InlineIfLambda>] started: Started<'T>) =
+                this.ReturnFrom(started)
+
+            /// <summary>Delegates to <c>ReturnFrom</c>.</summary>
+            [<NoDynamicInvocation; NoEagerConstraintApplication>]
+            member inline this.ReturnFromFinal<'Awaiter, 'T when Awaiter<'Awaiter, 'T>>
+                ([<InlineIfLambda>] withToken: WithToken<'Awaiter>)
+                =
+                this.ReturnFrom(withToken)
+
+            /// <summary>Checks the token, calls the cancellable task, and returns its result as the result of the computation.</summary>
+            [<NoDynamicInvocation>]
+            member inline this.ReturnFrom(source: RuntimeCancellableTaskSource<'T>) =
+                this.ReturnFrom(WithToken(fun ct -> (source.CancellableTask ct).GetAwaiter()))
+
+            /// <summary>Checks the token, calls the cancellable task, and gives its result to the continuation.</summary>
+            [<NoDynamicInvocation>]
+            member inline this.Bind
+                (
+                    source: RuntimeCancellableTaskSource<'T>,
+                    [<InlineIfLambda>] continuation: 'T -> CancellationToken -> 'U
+                ) : CancellationToken -> 'U =
+                this.Bind(
+                    WithToken(fun ct -> (source.CancellableTask ct).GetAwaiter()),
+                    continuation
+                )
+
+            /// <summary>Checks the token, calls the cancellable task, and gives its result to the mapper.</summary>
+            [<NoDynamicInvocation>]
+            member inline this.BindReturn
+                (source: RuntimeCancellableTaskSource<'T>, [<InlineIfLambda>] mapper: 'T -> 'U)
+                : CancellationToken -> 'U =
+                this.BindReturn(
+                    WithToken(fun ct -> (source.CancellableTask ct).GetAwaiter()),
+                    mapper
+                )
+
+            /// <summary>Combines two operations for <c>and!</c>.</summary>
+            [<NoDynamicInvocation>]
+            member inline this.MergeSources
+                (left: RuntimeCancellableTaskSource<'T1>, right: RuntimeCancellableTaskSource<'T2>)
+                =
+                this.MergeSources(
+                    WithToken(fun ct -> (left.CancellableTask ct).GetAwaiter()),
+                    WithToken(fun ct -> (right.CancellableTask ct).GetAwaiter())
+                )
+
+            /// <summary>Combines two operations for <c>and!</c>.</summary>
+            [<NoDynamicInvocation>]
+            member inline this.MergeSources
+                (left: RuntimeCancellableTaskSource<'T1>, [<InlineIfLambda>] right: Started<'T2>)
+                =
+                this.MergeSources(
+                    WithToken(fun ct -> (left.CancellableTask ct).GetAwaiter()),
+                    right
+                )
+
+            /// <summary>Combines two operations for <c>and!</c>.</summary>
+            [<NoDynamicInvocation>]
+            member inline this.MergeSources
+                ([<InlineIfLambda>] left: Started<'T1>, right: RuntimeCancellableTaskSource<'T2>)
+                =
+                this.MergeSources(
+                    left,
+                    WithToken(fun ct -> (right.CancellableTask ct).GetAwaiter())
+                )
+
+            /// <summary>Combines two operations for <c>and!</c>.</summary>
+            [<NoDynamicInvocation; NoEagerConstraintApplication>]
+            member inline this.MergeSources<'T1, 'Awaiter2, 'T2 when Awaiter<'Awaiter2, 'T2>>
+                (
+                    left: RuntimeCancellableTaskSource<'T1>,
+                    [<InlineIfLambda>] right: WithToken<'Awaiter2>
+                ) =
+                this.MergeSources(
+                    WithToken(fun ct -> (left.CancellableTask ct).GetAwaiter()),
+                    right
+                )
+
+            /// <summary>Combines two operations for <c>and!</c>.</summary>
+            [<NoDynamicInvocation; NoEagerConstraintApplication>]
+            member inline this.MergeSources<'Awaiter1, 'T1, 'T2 when Awaiter<'Awaiter1, 'T1>>
+                (
+                    [<InlineIfLambda>] left: WithToken<'Awaiter1>,
+                    right: RuntimeCancellableTaskSource<'T2>
+                ) =
+                this.MergeSources(
+                    left,
+                    WithToken(fun ct -> (right.CancellableTask ct).GetAwaiter())
+                )
 
     /// <summary>Builds a cancellable task, <c>CancellationToken -> Task&lt;'T&gt;</c>, as a .NET runtime-async method that does not run on the caller context.</summary>
     /// <remarks>

@@ -13,7 +13,7 @@ The namespace `IcedTasks.Polyfill.RuntimeTask` has eight builders that the .NET 
 |---|---|---|
 | `Return`, `Zero` | `value`, `()` | `fun _ -> value`, `fun _ -> ()` |
 | Bound value | `Started<'T>` (`unit -> 'T`, awaits) | `Started<'T>` for hot values, `WithToken<'Awaiter>` (`CancellationToken -> 'Awaiter`, starts and returns the awaiter) for token-dependent and cold values |
-| `Run` | `__runtimeAsyncReturn (code ())`, or `fun () -> ...` for cold | `fun ct -> if ct.IsCancellationRequested then Task.FromCanceled ct else __runtimeAsyncReturn (code ct)` |
+| `Run` | `__runtimeAsyncReturn (code ())`, or `fun () -> ...` for cold | `fun ct -> if ct.IsCancellationRequested then Task.FromCanceled ct else __runtimeAsyncReturn (code ct)`. `cancellableTask` puts the token check and its tail-call code inside one `__runtimeAsyncReturn` block, see [tail calls](tail-calls.md) |
 | Suspension | `AsyncHelpers.Await` for `Task`/`ValueTask`, `UnsafeAwaitAwaiter` for other awaiters | `AsyncHelpers.Await` for hot `Task`/`ValueTask`, `UnsafeAwaitAwaiter` for the awaiter of a `WithToken` source and other awaiters |
 
 ```fsharp
