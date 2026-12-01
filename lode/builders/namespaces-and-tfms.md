@@ -61,7 +61,7 @@ flowchart LR
 
 ## Target frameworks
 
-`IcedTasks.fsproj` targets `net11.0;net9.0;net6.0;netstandard2.1;netstandard2.0`.
+`IcedTasks.fsproj` targets `net11.0;net10.0;net9.0;net6.0;netstandard2.1;netstandard2.0`.
 
 | Item | Condition | Source |
 |---|---|---|
@@ -70,8 +70,10 @@ flowchart LR
 | FSharp.Core 9.0.300 | TFM compatible with `net9.0`, before `net11.0` | `IcedTasks.fsproj` |
 | FSharp.Core 6.0.4 | other TFMs | `IcedTasks.fsproj` |
 | `LangVersion` 9.0 and `Nullable` | `net9.0` | `Directory.Build.props` |
+| `LangVersion` 10.0 | `net10.0` | `Directory.Build.props` |
 | `LangVersion` `preview` | each `net11.0` inner build of a multi-target F# project, also the test projects | `Directory.Build.props` |
-| `Nullable` | library TFM compatible with `net11.0` | `IcedTasks.fsproj` |
+| `Nullable` | library TFM compatible with `net10.0` | `IcedTasks.fsproj` |
+| Tail calls in `cancellableTask` | `#if NET10_0_OR_GREATER` (state machine), `#if NET11_0_OR_GREATER` (runtime async) | `CancellableTaskTailCall.fs`, `CancellableTask.fs`, `RuntimeTailCall.fs`, see [tail calls](tail-calls.md) |
 | Runtime-async builders | `#if NET11_0_OR_GREATER` | `RuntimeTask.fs`, `RuntimeCancellableTask.fs` |
 | Pooling builders | `#if NET6_0_OR_GREATER` | `PoolingValueTask.fs`, `CancellablePoolingValueTask.fs` |
 | Nullness unions | `#if NULLABLE` | `Nullness.fs` |
