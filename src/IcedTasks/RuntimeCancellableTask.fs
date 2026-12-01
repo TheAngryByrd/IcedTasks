@@ -488,15 +488,20 @@ module RuntimeCancellableTasks =
         member inline _.Run
             ([<InlineIfLambda>] code: CancellationToken -> 'T)
             : CancellationToken -> Task<'T> =
-            let body =
+            let callable = RuntimeTailCallable<'T>()
+
+            callable.Body <-
                 fun (ct: CancellationToken) ->
                     // The whole body is one runtime-async block: a block in a branch makes F# allocate a closure for each call.
                     __runtimeAsyncReturn (
                         let entry = RuntimeTailCallState.Current
-                        let depth = entry.Depth
-                        let handoff = entry.Handoff
+                        let owned = Object.ReferenceEquals(entry.Owner, callable)
+                        let depth = if owned then entry.Depth else 0
+                        let handoff = if owned then entry.Handoff else null
+                        entry.Owner <- null
                         entry.Depth <- 0
                         entry.Handoff <- null
+                        entry.Next <- null
 
                         if ct.IsCancellationRequested then
                             AsyncHelpers.Await(Task.FromCanceled<'T>(ct))
@@ -517,6 +522,7 @@ module RuntimeCancellableTasks =
                                         depth < CancellableTaskTailCallDepth.Bind
                                         && CancellableTaskTailCallDepth.HasStackRoom()
                                     then
+                                        state.Owner <- box callee
                                         state.Depth <- depth + 1
                                         AsyncHelpers.Await(callee.Body ct)
                                     else
@@ -526,21 +532,32 @@ module RuntimeCancellableTasks =
                                 | handoff ->
                                     let handoff = handoff :?> RuntimeTailCallHandoff<'T>
                                     handoff.Next <- box callee
-                                    handoff.Context <- ExecutionContext.Capture()
+                                    handoff.Flow <- TailCallFlow.Capture()
                                     result
                     )
 
-            RuntimeTailCallable<'T>(body)
+            callable
             |> box
             |> unbox<CancellationToken -> Task<'T>>
 
         /// <summary>Keeps the cancellable task as a source, so that a tail <c>return!</c> can find out if it comes from this builder.</summary>
         /// <remarks>This member is on the builder type so that type inference prefers <c>CancellationToken -> Task&lt;'T&gt;</c>.</remarks>
-        [<NoDynamicInvocation>]
+        [<NoDynamicInvocation; CompiledName("SourceCancellableTask")>]
         member inline _.Source
             (cancellableTask: CancellationToken -> Task<'T>)
             : RuntimeCancellableTaskSource<'T> =
             { CancellableTask = cancellableTask }
+
+        /// <summary>Calls the cancellable task with the ambient token when the builder binds it.</summary>
+        /// <remarks>Keeps the compiled method <c>Source</c> of 0.12.0-beta002 for compiled callers.
+        /// Computation expressions use <c>Source</c>, which returns <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskSource`1"/>.</remarks>
+        [<NoDynamicInvocation;
+          CompiledName("Source");
+          System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
+        member inline _.SourceWithToken
+            ([<InlineIfLambda>] cancellableTask: CancellationToken -> Task<'T>)
+            =
+            WithToken(fun ct -> (cancellableTask ct).GetAwaiter())
 
     /// <summary>Members that make a CancellableTask source and a tail <c>return!</c> work in the runtime-async <c>cancellableTask</c>.</summary>
     [<AutoOpen>]

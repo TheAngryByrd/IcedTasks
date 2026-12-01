@@ -15,20 +15,22 @@ type RuntimeTailCallHandoff<'T>() =
     [<DefaultValue>]
     val mutable Next: obj | null
 
-    /// <summary>The execution context of the step at its tail call.</summary>
+    /// <summary>The flow state of the step at its tail call.</summary>
     [<DefaultValue>]
-    val mutable Context: ExecutionContext | null
+    val mutable Flow: TailCallFlow
 
 /// <summary>A runtime-async <c>cancellableTask</c> that a tail <c>return!</c> can run as a step of a chain.</summary>
 [<Sealed>]
-type RuntimeTailCallable<'T>(body: CancellationToken -> Task<'T>) =
+type RuntimeTailCallable<'T>() =
     inherit FSharpFunc<CancellationToken, Task<'T>>()
 
-    /// <summary>The runtime-async method of the computation.</summary>
-    /// <remarks>Set <see cref="P:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState.Current"/> just before a call, to run it as a step of a chain.</remarks>
-    member _.Body = body
+    /// <summary>The runtime-async method of the computation. <c>Run</c> sets it once, after it makes the object.</summary>
+    /// <remarks>To run it as a step of a chain, set <see cref="P:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState.Current"/>
+    /// with this object as <c>Owner</c> just before the call.</remarks>
+    [<DefaultValue(false)>]
+    val mutable Body: CancellationToken -> Task<'T>
 
-    override _.Invoke(cancellationToken) = body cancellationToken
+    override this.Invoke(cancellationToken) = this.Body cancellationToken
 
 /// <summary>The tail-call state of one thread. It carries a tail call from <c>ReturnFromFinal</c> to <c>Run</c>,
 /// and the depth and the handoff from a caller to the <c>Body</c> that it calls next.</summary>
@@ -37,6 +39,11 @@ type RuntimeTailCallable<'T>(body: CancellationToken -> Task<'T>) =
 type RuntimeTailCallState private () =
     [<ThreadStatic; DefaultValue>]
     static val mutable private current: RuntimeTailCallState | null
+
+    /// <summary>The <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1"/> whose <c>Body</c> the caller calls next.
+    /// Only that body reads <c>Depth</c> and <c>Handoff</c>.</summary>
+    [<DefaultValue>]
+    val mutable Owner: obj | null
 
     /// <summary>The number of tail calls in a row that the next <c>Body</c> continues.</summary>
     [<DefaultValue>]
@@ -78,21 +85,19 @@ type RuntimeTailCallDriver<'T> private () =
 
             while running do
                 handoff.Next <- null
-                handoff.Context <- null
+                handoff.Flow <- Unchecked.defaultof<TailCallFlow>
                 let state = RuntimeTailCallState.Current
+                state.Owner <- box current
                 state.Depth <- 0
                 state.Handoff <- box handoff
-                let! stepResult = (current.Body cancellationToken).ConfigureAwait(false)
+                let! stepResult = current.Body cancellationToken
 
                 match handoff.Next with
                 | null ->
                     result <- stepResult
                     running <- false
                 | next ->
-                    match handoff.Context with
-                    | null -> ()
-                    | context -> ExecutionContext.Restore context
-
+                    handoff.Flow.Apply()
                     current <- next :?> RuntimeTailCallable<'T>
 
             return result

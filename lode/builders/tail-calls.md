@@ -4,10 +4,10 @@ A tail `return!` of a `cancellableTask` value is a tail call in the `net10.0` an
 
 | File | Contents |
 |---|---|
-| `CancellableTaskTailCall.fs` | `TailCallableCancellableTask<'T>`, `CancellableTaskTailCallDepth` (setting, `Bind`, `HasStackRoom`), `CancellableTaskTailCall<'T>.Call` (the loop on each thread), `CancellableTaskSource<'T>` |
+| `CancellableTaskTailCall.fs` | `TailCallableCancellableTask<'T>`, `CancellableTaskTailCallDepth` (setting, `Bind`, `HasStackRoom`), `TailCallFlow` (flow state of a step), `PendingTailCall` (internal), `CancellableTaskTailCall<'T>.Call` (the loop on each thread), `CancellableTaskSource<'T>` |
 | `CancellableTaskBuilderBase.fs` | data fields `TailCallPromise`, `IsTailCall`, `TailDepth` |
 | `CancellableTask.fs` | `Run`/`RunDynamic` return an object expression with `Invoke`, `InvokeAtDepth`, `StartTailCall`. `Source` returns the struct. Module `CancellableTaskTailCallExtensions` has `ReturnFromFinal`, `ReturnFrom`, `Bind`, `BindReturn`, `MergeSources` for the struct. |
-| `RuntimeTailCall.fs` | `RuntimeTailCallable<'T>`, `RuntimeTailCallState` (per thread), `RuntimeTailCallHandoff<'T>`, `RuntimeTailCallDriver<'T>.Drive`, `RuntimeCancellableTaskSource<'T>` |
+| `RuntimeTailCall.fs` | `RuntimeTailCallable<'T>` (`Body` set once by `Run`), `RuntimeTailCallState` (per thread: `Owner`, `Depth`, `Handoff`, `Next`), `RuntimeTailCallHandoff<'T>` (`Next`, `Flow`), `RuntimeTailCallDriver<'T>.Drive`, `RuntimeCancellableTaskSource<'T>` |
 | `RuntimeCancellableTask.fs` | `RuntimeCancellableTaskBuilder.Run` and module `RuntimeTailCallExtensions` |
 
 ## Decision flow
@@ -42,16 +42,21 @@ match box source.CancellableTask with
 ## Invariants
 
 - The step that hands over completes nothing. The last step completes the promise with `SetResult` or `SetException`, so the caller sees one task with the original exception or `OperationCanceledException`.
-- `Call` names the chain by the promise task. A second `Call` for the same chain on the same thread only records the callee. A step that suspends ends the loop. Its tail call later makes a new loop on the thread where it resumes.
-- The loop captures the `ExecutionContext` at each hand-over and restores it before the next step, and restores the entry context at the end.
+- `Call` names the chain by the promise task. A second `Call` for the same chain on the same thread only records the callee in `pending`. A step that suspends ends the loop. Its tail call later makes a new loop on the thread where it resumes.
+- A `Call` that starts a loop saves `driving` and `pending`, clears `pending`, and restores both at the end. Code can run between a step's return and the next turn of the loop (an `AsyncLocal` change callback when `Start` restores the context), and it can start another chain on the thread.
+- The loop clears `pending` when it takes a step, so no token, callee, or context stays on the thread after the chain.
+- `TailCallFlow.Capture` records the step's `ExecutionContext` (with `RestoreFlow` and `SuppressFlow` around the capture when flow is suppressed, because `Capture` returns null then), the suppression, and `SynchronizationContext.Current`. `Apply` makes them current before the next step. `AsyncMethodBuilderCore.Start` restores the thread's context and `SynchronizationContext` when a step returns, so without this the next step starts with the state from before the step. The loop applies the entry state at the end.
 - `CancellableTaskTailCallDepth.Bind` is read one time: `AppContext` `IcedTasks.CancellableTask.TailCallBindDepth`, then the environment variable `IcedTasks__CancellableTask__TailCallBindDepth`, then 64. An incorrect value gives 64.
-- Runtime async: `ReturnFromFinal` writes `RuntimeTailCallState.Current.Next`, and `Run` reads it in the same synchronous part of the same method. `Run` reads `RuntimeTailCallState.Current` again after the body, because the body can continue on another thread. The next body reads `Depth` and `Handoff` in its first statement.
+- Runtime async: `ReturnFromFinal` writes `RuntimeTailCallState.Current.Next`, and `Run` reads it in the same synchronous part of the same method. `Run` reads `RuntimeTailCallState.Current` again after the body, because the body can continue on another thread.
+- Runtime async: a caller sets `Owner` to the callable whose `Body` it calls, with `Depth` and `Handoff`. A body reads `Depth` and `Handoff` only when `Owner` is its own callable, then clears `Owner`, `Depth`, `Handoff`, and `Next`. So a body that is not from `Run` (an adapter) or a nested body cannot take the handoff of another body, and a `ReturnFromFinal` outside `Run` leaves nothing for the next body.
+- Runtime async: `Drive` awaits each step without `ConfigureAwait(false)`, after it applies the step's `TailCallFlow`. The next step then runs on the `SynchronizationContext` of the step that handed over, as an awaiting caller does.
 - Runtime async: `Run` is one closure with one parameter, and its whole body is one `__runtimeAsyncReturn` block. A block inside an `if`, a delegate, or an object expression makes F# allocate a closure on each call.
 
 ## API and binary compatibility
 
-- The F# member `Source(CancellationToken -> Task<'T>)` returns `CancellableTaskSource<'T>`. A second member `SourceAwaiter` with `[<CompiledName("Source")>]` keeps the 0.11.9 IL method `Source(...) : FSharpFunc<CancellationToken,TaskAwaiter<i>>`. Debug consumers compiled against 0.11.9 call that IL method from each `let!` (MissingMethodException without it). F# name lookup never finds `SourceAwaiter`, and a member reference includes the return type, so each consumer binds to the method that it was compiled against.
-- The runtime-async `Source` has `[<NoDynamicInvocation>]`, so Debug consumers inline it. It needs no alias.
+- The F# member `Source(CancellationToken -> Task<'T>)` returns `CancellableTaskSource<'T>` and has the compiled name `SourceCancellableTask`. A second member `SourceAwaiter` with `[<CompiledName("Source")>]` keeps the 0.11.9 IL method `Source(...) : FSharpFunc<CancellationToken,TaskAwaiter<i>>`. Debug consumers compiled against 0.11.9 call that IL method from each `let!` (MissingMethodException without it). The computation expression calls the F# name `Source`, so it never calls `SourceAwaiter`. Code can call `SourceAwaiter` by name. A member reference includes the name and the return type, so each compiled consumer binds to the method that it was compiled against. C# sees one `Source` method, so a C# call compiles without CS0121.
+- The runtime-async `Source` has the compiled name `SourceCancellableTask`. `SourceWithToken` with `[<CompiledName("Source")>]` keeps the 0.12.0-beta002 IL method `Source(...) : WithToken<TaskAwaiter<T>>` for compiled callers such as a C# method group. Both have `[<NoDynamicInvocation>]`, so F# consumers inline them.
+- Direct F# callers of `cancellableTask.Source(f)` get the struct now. That is a source change for code that used the result as an awaiter function.
 - The new overloads live in an AutoOpen extension module. As intrinsic members they make the existing `MergeSources` bodies fail with FS0041.
 
 ## Lessons

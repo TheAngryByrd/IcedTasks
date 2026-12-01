@@ -3,12 +3,14 @@ namespace IcedTasks.Tests
 open System
 open System.Collections.Concurrent
 open System.Diagnostics
+open System.Runtime.CompilerServices
 open System.Threading
 open System.Threading.Tasks
 open Expecto
 open IcedTasks
 
 #if TEST_RUNTIME_ASYNC
+open Microsoft.FSharp.Core.CompilerServices.StateMachineHelpers
 open IcedTasks.Polyfill.RuntimeTask
 #endif
 
@@ -23,6 +25,8 @@ module CancellableTaskTailCallTests =
         1024
         * 1024
 
+    let private deadline = TimeSpan.FromMinutes 2.
+
     let private onThread (maxStackSize: int) (f: unit -> 'T) : 'T =
         let mutable result = Unchecked.defaultof<'T>
         let mutable error = None
@@ -35,17 +39,21 @@ module CancellableTaskTailCallTests =
                     with e ->
                         error <- Some e
                 ),
-                maxStackSize
+                maxStackSize,
+                IsBackground = true
             )
 
         thread.Start()
-        thread.Join()
+
+        if not (thread.Join deadline) then
+            failtest $"The test thread did not finish in {deadline}."
 
         match error with
         | None -> result
         | Some e -> raise e
 
-    let private resultOf (t: Task<'T>) = t.GetAwaiter().GetResult()
+    let private resultOf (t: Task<'T>) =
+        t.WaitAsync(deadline).GetAwaiter().GetResult()
 
     let private exceptionOf (t: Task<'T>) : exn =
         try
@@ -56,6 +64,22 @@ module CancellableTaskTailCallTests =
         with e ->
             e
 
+    /// The tests below assume that the default limit or a limit near it is in effect.
+    let private requireLimitBetween (low: int) (high: int) =
+        let limit = CancellableTaskTailCallDepth.Bind
+
+        if
+            limit < low
+            || limit > high
+        then
+            skiptest $"The tail-call depth limit is {limit}, outside {low} to {high}."
+
+    let private beyondLimit () =
+        requireLimitBetween 20 100_000
+
+        CancellableTaskTailCallDepth.Bind
+        + 20
+
     let rec private framesAt (n: int) : CancellableTask<int> =
         cancellableTask {
             if n = 0 then
@@ -64,24 +88,28 @@ module CancellableTaskTailCallTests =
                 return! framesAt (n - 1)
         }
 
-    let private framesAt1000And5000 () =
-        onThread
-            largeStack
-            (fun () ->
-                resultOf (framesAt 1000 CancellationToken.None),
-                resultOf (framesAt 5000 CancellationToken.None)
-            )
+    let private frameGrowth (frames: int -> int) =
+        let shallow, deep = onThread largeStack (fun () -> frames 1000, frames 5000)
 
-    let private requireBoundedStack () =
-        let shallow, deep = framesAt1000And5000 ()
-
-        if
+        shallow,
+        deep,
+        abs (
             deep
             - shallow
+        )
+
+    let private requireBoundedStack (frames: int -> int) =
+        let shallow, deep, growth = frameGrowth frames
+
+        if
+            growth
             >= 100
         then
             failtest
                 $"The stack grows with depth ({shallow} and {deep} frames), so the deep run would overflow."
+
+    let private staticFrames n =
+        resultOf (framesAt n CancellationToken.None)
 
     let rec private sumTo (acc: int64) (n: int) : CancellableTask<int64> =
         cancellableTask {
@@ -125,20 +153,12 @@ module CancellableTaskTailCallTests =
     let rec private curried (n: int) (ct: CancellationToken) : Task<int> =
         (cancellableTask { if n = 0 then return n else return! curried (n - 1) }) ct
 
-    let rec private throwAt (n: int) : CancellableTask<int> =
+    let rec private throwAt (error: exn) (n: int) : CancellableTask<int> =
         cancellableTask {
             if n = 0 then
-                return failwith "boom"
+                return raise error
             else
-                return! throwAt (n - 1)
-        }
-
-    let rec private cancelAt (n: int) : CancellableTask<int> =
-        cancellableTask {
-            if n = 0 then
-                return raise (OperationCanceledException("oce"))
-            else
-                return! cancelAt (n - 1)
+                return! throwAt error (n - 1)
         }
 
     let private saveThatFails (_: int) : CancellableTask<int> =
@@ -160,43 +180,86 @@ module CancellableTaskTailCallTests =
 
     let private local = AsyncLocal<string>()
 
-    let private readLocal: CancellableTask<string> =
-        cancellableTask { return local.Value }
-
-    let private forwardLocal: CancellableTask<string> =
-        cancellableTask { return! readLocal }
-
     type private QueueContext() =
         inherit SynchronizationContext()
         member val Posts = ConcurrentQueue<SendOrPostCallback * obj>()
         override this.Post(d, state) = this.Posts.Enqueue((d, state))
 
+    /// Runs posted callbacks on the thread that calls RunUntilComplete.
+    type private PumpContext() =
+        inherit SynchronizationContext()
+        let queue = new BlockingCollection<(unit -> unit)>()
+        override this.Post(d, state) = queue.Add(fun () -> d.Invoke state)
+
+        member this.RunUntilComplete(task: Task) =
+            task.ContinueWith(fun (_: Task) -> queue.Add ignore)
+            |> ignore
+
+            while not task.IsCompleted do
+                let mutable work = ignore
+
+                if not (queue.TryTake(&work, deadline)) then
+                    failtest $"No work was posted in {deadline}."
+
+                work ()
+
     let private plusOne (x: int) : CancellableTask<int> = cancellableTask { return x + 1 }
+
+    /// A chain of n tail calls that runs change in the step that has n = changeAt, then returns! last.
+    let rec private chain
+        (n: int)
+        (changeAt: int)
+        (change: unit -> unit)
+        (last: CancellableTask<'T>)
+        : CancellableTask<'T> =
+        cancellableTask {
+            if n = 0 then
+                return! last
+            else
+                if n = changeAt then
+                    change ()
+
+                return! chain (n - 1) changeAt change last
+        }
+
+    /// A chain of n tail calls in which the step that has n = changeAt awaits a yield, then runs change.
+    let rec private chainWithYield
+        (n: int)
+        (changeAt: int)
+        (change: unit -> unit)
+        (last: CancellableTask<'T>)
+        : CancellableTask<'T> =
+        cancellableTask {
+            if n = 0 then
+                return! last
+            else
+                if n = changeAt then
+                    do! Task.Yield()
+                    change ()
+
+                return! chainWithYield (n - 1) changeAt change last
+        }
 
     let private stackTests =
         testList "Stack" [
             testCase "A tail chain has the same number of frames at depth 1000 and 5000"
             <| fun () ->
-                let shallow, deep = framesAt1000And5000 ()
+                requireLimitBetween 0 1000
+                let shallow, deep, growth = frameGrowth staticFrames
 
                 Expect.isLessThan
-                    (deep
-                     - shallow)
+                    growth
                     100
                     $"Frames at depth 1000: {shallow}, at depth 5000: {deep}."
 
             testCase "Tail calls below the depth limit keep a frame for each level"
             <| fun () ->
+                requireLimitBetween 20 100_000
                 let low = 10
                 let high = min 60 CancellableTaskTailCallDepth.Bind
 
                 let lowFrames, highFrames =
-                    onThread
-                        largeStack
-                        (fun () ->
-                            resultOf (framesAt low CancellationToken.None),
-                            resultOf (framesAt high CancellationToken.None)
-                        )
+                    onThread largeStack (fun () -> staticFrames low, staticFrames high)
 
                 Expect.isGreaterThanOrEqual
                     (highFrames
@@ -206,7 +269,8 @@ module CancellableTaskTailCallTests =
 
             testCase "A synchronous tail recursion of 1,000,000 levels completes on a 1 MB stack"
             <| fun () ->
-                requireBoundedStack ()
+                requireLimitBetween 0 1000
+                requireBoundedStack staticFrames
 
                 let sum =
                     onThread
@@ -217,7 +281,8 @@ module CancellableTaskTailCallTests =
 
             testCase "A mutual tail recursion of 1,000,001 levels completes on a 1 MB stack"
             <| fun () ->
-                requireBoundedStack ()
+                requireLimitBetween 0 1000
+                requireBoundedStack staticFrames
 
                 let even =
                     onThread
@@ -255,28 +320,35 @@ module CancellableTaskTailCallTests =
 
     let private exceptionTests =
         testList "Exceptions" [
-            testCase "An exception at depth 100 faults the task with the original exception"
+            testCase "An exception at depth 100 faults the task with the same exception object"
             <| fun () ->
-                let task = onThread largeStack (fun () -> throwAt 100 CancellationToken.None)
+                let error = InvalidOperationException("boom")
+                let task = onThread largeStack (fun () -> throwAt error 100 CancellationToken.None)
                 let e = exceptionOf task
                 Expect.isTrue task.IsFaulted "The task is faulted"
-                Expect.equal e.Message "boom" "The original exception"
+                Expect.isTrue (Object.ReferenceEquals(e, error)) "The same exception object"
 
-            testCase "An OperationCanceledException at depth 100 cancels the task"
+            testCase
+                "An OperationCanceledException at depth 100 cancels the task with the same exception object"
             <| fun () ->
-                let task = onThread largeStack (fun () -> cancelAt 100 CancellationToken.None)
+                let error = OperationCanceledException("oce")
+                let task = onThread largeStack (fun () -> throwAt error 100 CancellationToken.None)
                 let e = exceptionOf task
                 Expect.isTrue task.IsCanceled "The task is cancelled"
-                Expect.equal e.Message "oce" "The original OperationCanceledException"
+
+                Expect.isTrue
+                    (Object.ReferenceEquals(e, error))
+                    "The same OperationCanceledException object"
 
             testCase "A trace below the depth limit has a line for each level"
             <| fun () ->
+                requireLimitBetween 20 100_000
                 let depth = min 50 CancellableTaskTailCallDepth.Bind
 
                 let e =
                     onThread
                         largeStack
-                        (fun () -> exceptionOf (throwAt depth CancellationToken.None))
+                        (fun () -> exceptionOf (throwAt (exn "boom") depth CancellationToken.None))
 
                 Expect.isGreaterThanOrEqual
                     (traceLines e)
@@ -285,10 +357,12 @@ module CancellableTaskTailCallTests =
 
             testCase "A trace above the depth limit stops at the depth limit"
             <| fun () ->
+                requireLimitBetween 0 100_000
+
                 let e =
                     onThread
                         largeStack
-                        (fun () -> exceptionOf (throwAt 1000 CancellationToken.None))
+                        (fun () -> exceptionOf (throwAt (exn "boom") 1000 CancellationToken.None))
 
                 Expect.isLessThanOrEqual
                     (traceLines e)
@@ -298,6 +372,8 @@ module CancellableTaskTailCallTests =
 
             testCase "The trace of a short chain includes the caller"
             <| fun () ->
+                requireLimitBetween 2 Int32.MaxValue
+
                 let framesInThisFile (e: exn) =
                     (string e.StackTrace).Split('\n')
                     |> Array.takeWhile (fun line -> not (line.Contains "resultOf"))
@@ -314,8 +390,9 @@ module CancellableTaskTailCallTests =
                     $"The trace through the caller has a frame for the caller:{Environment.NewLine}{throughCaller.StackTrace}"
         ]
 
-    let private flowTests =
-        testList "Flow" [
+    /// The same flow checks below the depth limit (await) and above it (hand-over).
+    let private flowTests (name: string) (depth: unit -> int) =
+        testList name [
             testCase "A cancelled token stops the tail call before the callee runs"
             <| fun () ->
                 let mutable calls = 0
@@ -328,13 +405,10 @@ module CancellableTaskTailCallTests =
 
                 use cts = new CancellationTokenSource()
 
-                let caller: CancellableTask<int> =
-                    cancellableTask {
-                        cts.Cancel()
-                        return! callee
-                    }
-
-                let task = caller cts.Token
+                let task =
+                    onThread
+                        largeStack
+                        (fun () -> chain (depth ()) 5 (fun () -> cts.Cancel()) callee cts.Token)
 
                 exceptionOf task
                 |> ignore
@@ -352,8 +426,12 @@ module CancellableTaskTailCallTests =
                         return ct = cts.Token
                     }
 
-                let caller: CancellableTask<bool> = cancellableTask { return! check }
-                Expect.isTrue (resultOf (caller cts.Token)) "Same token"
+                let same =
+                    onThread
+                        largeStack
+                        (fun () -> resultOf (chain (depth ()) -1 ignore check cts.Token))
+
+                Expect.isTrue same "Same token"
 
             testCase "An AsyncLocal value flows to the callee, and the caller keeps its own value"
             <| fun () ->
@@ -362,14 +440,18 @@ module CancellableTaskTailCallTests =
                         largeStack
                         (fun () ->
                             local.Value <- "outer"
+                            let read = cancellableTask { return local.Value }
 
-                            let writer: CancellableTask<string> =
-                                cancellableTask {
-                                    local.Value <- "set"
-                                    return! forwardLocal
-                                }
+                            let seen =
+                                resultOf (
+                                    chain
+                                        (depth ())
+                                        5
+                                        (fun () -> local.Value <- "set")
+                                        read
+                                        CancellationToken.None
+                                )
 
-                            let seen = resultOf (writer CancellationToken.None)
                             seen, local.Value
                         )
 
@@ -383,21 +465,144 @@ module CancellableTaskTailCallTests =
                         largeStack
                         (fun () ->
                             local.Value <- "outer"
+                            let read = cancellableTask { return local.Value }
 
-                            let writer: CancellableTask<string> =
-                                cancellableTask {
-                                    do! Task.Yield()
-                                    local.Value <- "resumed"
-                                    return! forwardLocal
-                                }
+                            let seen =
+                                resultOf (
+                                    chainWithYield
+                                        (depth ())
+                                        5
+                                        (fun () -> local.Value <- "resumed")
+                                        read
+                                        CancellationToken.None
+                                )
 
-                            let seen = resultOf (writer CancellationToken.None)
                             seen, local.Value
                         )
 
                 Expect.equal seen "resumed" "The callee sees the value of the caller"
                 Expect.equal after "outer" "The caller of the chain keeps its value"
 
+            testCase "An AsyncLocal value set with suppressed flow flows to the callee"
+            <| fun () ->
+                let value, suppressed =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            local.Value <- "outer"
+
+                            let read: CancellableTask<string * bool> =
+                                cancellableTask {
+                                    return local.Value, ExecutionContext.IsFlowSuppressed()
+                                }
+
+                            let change () =
+                                ExecutionContext.SuppressFlow()
+                                |> ignore
+
+                                local.Value <- "suppressed"
+
+                            resultOf (chain (depth ()) 5 change read CancellationToken.None)
+                        )
+
+                Expect.equal
+                    value
+                    "suppressed"
+                    "The callee sees the value of the step that called it"
+
+                Expect.isTrue suppressed "The callee runs with the suppressed flow of the step"
+
+            testCase "A SynchronizationContext set by a step is current in the callee"
+            <| fun () ->
+                let expected, seen =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let context = QueueContext()
+
+                            let read: CancellableTask<obj> =
+                                cancellableTask { return box SynchronizationContext.Current }
+
+                            let change () =
+                                SynchronizationContext.SetSynchronizationContext context
+
+                            box context,
+                            resultOf (chain (depth ()) 5 change read CancellationToken.None)
+                        )
+
+                Expect.isTrue
+                    (Object.ReferenceEquals(expected, seen))
+                    "The callee sees the SynchronizationContext of the step that called it"
+
+            testCase
+                "Each step of a chain that yields starts and resumes on the thread of the SynchronizationContext"
+            <| fun () ->
+                let rec yieldingChain
+                    (pumpThread: int)
+                    (offThread: int)
+                    (n: int)
+                    : CancellableTask<int> =
+                    cancellableTask {
+                        let startedOnPump = Thread.CurrentThread.ManagedThreadId = pumpThread
+                        do! Task.Yield()
+                        let resumedOnPump = Thread.CurrentThread.ManagedThreadId = pumpThread
+
+                        let offThread =
+                            if
+                                startedOnPump
+                                && resumedOnPump
+                            then
+                                offThread
+                            else
+                                offThread
+                                + 1
+
+                        if n = 0 then
+                            return offThread
+                        else
+                            return! yieldingChain pumpThread offThread (n - 1)
+                    }
+
+                let offThread =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let pump = PumpContext()
+                            SynchronizationContext.SetSynchronizationContext pump
+                            let pumpThread = Thread.CurrentThread.ManagedThreadId
+                            let task = yieldingChain pumpThread 0 (depth ()) CancellationToken.None
+                            pump.RunUntilComplete task
+                            resultOf task
+                        )
+
+                Expect.equal
+                    offThread
+                    0
+                    "Number of steps that started or resumed off the thread of the SynchronizationContext"
+
+            testCase
+                "A step that resumes on the thread pool and makes a tail call completes the chain"
+            <| fun () ->
+                let gate =
+                    TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                let last: CancellableTask<int> =
+                    cancellableTask {
+                        let! x = gate.Task.ConfigureAwait(false)
+                        return! plusOne x
+                    }
+
+                let task =
+                    onThread
+                        largeStack
+                        (fun () -> chain (depth ()) -1 ignore last CancellationToken.None)
+
+                gate.SetResult 41
+                Expect.equal (resultOf task) 42 "The result of the last step"
+        ]
+
+    let private sourceTests =
+        testList "Sources" [
             testCase
                 "A tail call after ConfigureAwait(false) does not post to the SynchronizationContext"
             <| fun () ->
@@ -420,7 +625,7 @@ module CancellableTaskTailCallTests =
                             ThreadPool.QueueUserWorkItem(fun _ -> gate.SetResult 41)
                             |> ignore
 
-                            let completed = task.Wait(TimeSpan.FromSeconds 30.)
+                            let completed = task.Wait(deadline)
                             completed, context.Posts.Count, (if completed then task.Result else -1)
                         )
 
@@ -449,29 +654,187 @@ module CancellableTaskTailCallTests =
                 Expect.equal (resultOf (work CancellationToken.None)) 5 "2 + 3"
         ]
 
-#if !TEST_RUNTIME_ASYNC
-    let private dynamicTests =
-        testList "Dynamic" [
+    let private reentrancyTests =
+        testList "Reentrancy" [
+            testCase
+                "A chain that an AsyncLocal change callback starts during a hand-over does not take the pending step"
+            <| fun () ->
+                let depth = beyondLimit ()
+
+                let outer, nested =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let inner = chain depth -1 ignore (cancellableTask { return 222 })
+                            let mutable nested = -1
+
+                            let marker =
+                                AsyncLocal<int>(fun change ->
+                                    if
+                                        change.ThreadContextChanged
+                                        && change.PreviousValue = 1
+                                        && change.CurrentValue = 0
+                                        && nested = -1
+                                    then
+                                        nested <- resultOf (inner CancellationToken.None)
+                                )
+
+                            let mark: CancellableTask<int> =
+                                cancellableTask {
+                                    marker.Value <- 1
+                                    return! cancellableTask { return 111 }
+                                }
+
+                            let outer =
+                                resultOf (chain depth -1 ignore mark CancellationToken.None)
+
+                            outer, nested
+                        )
+
+                Expect.equal nested 222 "The chain that the callback starts"
+                Expect.equal outer 111 "The chain that was handing over"
+
+            testCase
+                "The same cold value started twice with a pending tail call gives each start its own result"
+            <| fun () ->
+                let depth = beyondLimit ()
+                use one = new CancellationTokenSource()
+                use two = new CancellationTokenSource()
+
+                let first =
+                    TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                let second =
+                    TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                let last: CancellableTask<int> =
+                    cancellableTask {
+                        let! token = CancellableTask.getCancellationToken ()
+                        let gate = if token = one.Token then first else second
+                        let! value = gate.Task
+                        return! plusOne value
+                    }
+
+                let common = chain depth -1 ignore last
+                let a, b = onThread largeStack (fun () -> common one.Token, common two.Token)
+                second.SetResult 20
+                Expect.equal (resultOf b) 21 "The second start"
+                Expect.isFalse a.IsCompleted "The first start waits for its own gate"
+                first.SetResult 10
+                Expect.equal (resultOf a) 11 "The first start"
+        ]
+
+#if TEST_RUNTIME_ASYNC
+    let private runtimeTests =
+        testList "Runtime async" [
+            testCase "A callable whose body is not from Run is awaited and does not take a handoff"
+            <| fun () ->
+                let depth = beyondLimit ()
+                let leaf = cancellableTask { return 111 }
+                let adapter = RuntimeTailCallable<int>()
+
+                adapter.Body <-
+                    fun token ->
+                        task {
+                            let! x = (chain 3 -1 ignore leaf) token
+                            return x + 1
+                        }
+
+                let asFunction: CancellableTask<int> = unbox (box adapter)
+
+                let direct, throughChain =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            resultOf (asFunction CancellationToken.None),
+                            resultOf (chain depth -1 ignore asFunction CancellationToken.None)
+                        )
+
+                Expect.equal direct 112 "The adapter result"
+                Expect.equal throughChain 112 "The adapter result at the end of a chain"
+
+            testCase "A ReturnFromFinal outside Run does not change the next body on the thread"
+            <| fun () ->
+                let unrelated =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let leaf = cancellableTask { return 111 }
+
+                            let orphan (token: CancellationToken) : Task<int> =
+                                __runtimeAsyncReturn (
+                                    cancellableTask.ReturnFromFinal
+                                        (cancellableTask.Source leaf)
+                                        token
+                                )
+
+                            resultOf (orphan CancellationToken.None)
+                            |> ignore
+
+                            resultOf ((cancellableTask { return 37 }) CancellationToken.None)
+                        )
+
+                Expect.equal unrelated 37 "The result of the unrelated body"
+        ]
+#else
+    [<MethodImpl(MethodImplOptions.NoInlining)>]
+    let private runChainWithOwnSource (depth: int) =
+        let source = new CancellationTokenSource()
+
+        resultOf (chain depth -1 ignore (cancellableTask { return 1 }) source.Token)
+        |> ignore
+
+        WeakReference(source)
+
+    let private stateMachineTests =
+        testList "State machine" [
             testCase "A dynamic tail recursion of 1,000,000 levels completes on a 1 MB stack"
             <| fun () ->
-                let rec loop (n: int) : CancellableTask<int> =
+                requireLimitBetween 0 1000
+
+                let rec dynamic (bottom: unit -> int) (n: int) : CancellableTask<int> =
                     if n = 0 then
-                        cancellableTask { return 7 }
+                        cancellableTask { return bottom () }
                     else
                         CancellableTaskBuilder.RunDynamic(
                             cancellableTask.Delay(fun () ->
                                 cancellableTask.ReturnFromFinal(
-                                    cancellableTask.Source(loop (n - 1))
+                                    cancellableTask.Source(dynamic bottom (n - 1))
                                 )
                             )
                         )
 
-                requireBoundedStack ()
+                requireBoundedStack (fun n ->
+                    resultOf (dynamic (fun () -> StackTrace().FrameCount) n CancellationToken.None)
+                )
 
                 let result =
-                    onThread smallStack (fun () -> resultOf (loop 1_000_000 CancellationToken.None))
+                    onThread
+                        smallStack
+                        (fun () ->
+                            resultOf (dynamic (fun () -> 7) 1_000_000 CancellationToken.None)
+                        )
 
                 Expect.equal result 7 "The result of the last step"
+
+            testCase "The loop does not keep the token of a finished chain"
+            <| fun () ->
+                let depth = beyondLimit ()
+
+                let alive =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let source = runChainWithOwnSource depth
+                            GC.Collect(2, GCCollectionMode.Forced, true, true)
+                            GC.WaitForPendingFinalizers()
+                            GC.Collect(2, GCCollectionMode.Forced, true, true)
+                            source.IsAlive
+                        )
+
+                Expect.isFalse
+                    alive
+                    "The CancellationTokenSource is collected while the loop thread is alive"
         ]
 #endif
 
@@ -480,8 +843,13 @@ module CancellableTaskTailCallTests =
         testList "IcedTasks.CancellableTask tail calls" [
             stackTests
             exceptionTests
-            flowTests
-#if !TEST_RUNTIME_ASYNC
-            dynamicTests
+            flowTests "Flow below the depth limit" (fun () -> 10)
+            flowTests "Flow above the depth limit" beyondLimit
+            sourceTests
+            reentrancyTests
+#if TEST_RUNTIME_ASYNC
+            runtimeTests
+#else
+            stateMachineTests
 #endif
         ]

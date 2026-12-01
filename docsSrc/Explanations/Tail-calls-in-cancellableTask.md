@@ -79,10 +79,10 @@ The state-machine `cancellableTask`:
 2. At the hand-over, the first step makes its task and copies its method builder. This copy is the promise of the chain.
 3. The step starts the callee with the promise. The callee completes the promise, not its own task.
 4. A loop on each thread starts the next step. A step that reaches a tail call in the same chain records the callee and returns, and the loop starts the callee.
-5. The loop captures the `ExecutionContext` at each hand-over and restores it for the next step. `AsyncLocal` values flow as in a normal call.
+5. At each hand-over, the loop captures the flow state of the step: its `ExecutionContext` (also when the step suppressed its flow), the flow suppression, and its `SynchronizationContext`. It applies this state before it starts the next step, so `AsyncLocal` values and the `SynchronizationContext` flow as in a normal call.
 6. The last step sets the result or the exception on the promise. A cancellation keeps the original `OperationCanceledException`.
 
-The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.0`) cannot give its task to another step, because the runtime owns that task. Its `Run` method reads the callee that `ReturnFromFinal` stores for the current thread. Below the depth limit, `Run` awaits the callee. At the limit, a driver loop runs the remaining steps.
+The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.0`) cannot give its task to another step, because the runtime owns that task. Its `Run` method reads the callee that `ReturnFromFinal` stores for the current thread. Below the depth limit, `Run` awaits the callee. At the limit, a driver loop runs the remaining steps. The driver awaits each step on the `SynchronizationContext` of the step that handed over, as a normal call does, and applies the flow state of each step before it starts the next step.
 
 ## Limits
 
@@ -93,6 +93,8 @@ The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.
 
 ## Cost
 
-A single non-recursive `return!` of a `cancellableTask` costs about 1 to 2 ns more than in earlier versions, with no allocation. A `let! ... and! ...` of two `cancellableTask` values costs about 12 ns and 32 B more. Calls that do not use `return!` of a `cancellableTask` have the same cost as before.
+A single non-recursive `return!` of a `cancellableTask` costs about 1 to 2 ns more than in earlier versions, with no allocation. A `let! ... and! ...` of two `cancellableTask` values costs about 12 ns and 32 B more.
+
+The state machine data of the cancellable builders has three new fields. In the `net10.0` build, a start that suspends allocates about 16 B more in `cancellableTask` and `backgroundCancellableTask`, and about 24 B more in `cancellableValueTask`. These numbers come from one measurement of a start with one suspended `let!` on 2026-11-30.
 
 In the runtime-async `cancellableTask`, a call costs about 2 to 3 ns more, and `return!` and `let!` of a `cancellableTask` allocate nothing.

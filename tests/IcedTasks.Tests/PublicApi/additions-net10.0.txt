@@ -1,4 +1,5 @@
 ctor IcedTasks.CancellableTaskSource`1(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>)
+ctor IcedTasks.TailCallFlow(System.Threading.ExecutionContext,System.Boolean,System.Threading.SynchronizationContext)
 ctor IcedTasks.TailCallableCancellableTask`1()
 field IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData`2::IsTailCall: System.Boolean
 field IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData`2::TailCallPromise: Builder
@@ -10,7 +11,7 @@ method IcedTasks.CancellableTaskSource::static ToAwaiter<T:0:>(Microsoft.FSharp.
 method IcedTasks.CancellableTaskSource`1::ToString() : System.String []
 method IcedTasks.CancellableTaskTailCallDepth::static HasStackRoom() : System.Boolean []
 method IcedTasks.CancellableTaskTailCall`1::static Call(IcedTasks.TailCallableCancellableTask<T>,System.Threading.CancellationToken,System.Runtime.CompilerServices.AsyncTaskMethodBuilder<T>) : System.Void []
-method IcedTasks.CancellableTasks+CancellableTaskBuilder::Source<T:0:>(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>) : IcedTasks.CancellableTaskSource<T> []
+method IcedTasks.CancellableTasks+CancellableTaskBuilder::SourceCancellableTask<T:0:>(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>) : IcedTasks.CancellableTaskSource<T> []
 method IcedTasks.CancellableTasks+CancellableTaskTailCallExtensions::static CancellableTaskBuilder.Bind$W<TResult1:0:;TOverall:0:;TResult2:0:;Builder:0:>(Microsoft.FSharp.Core.FSharpFunc<Builder,Microsoft.FSharp.Core.FSharpFunc<System.Runtime.CompilerServices.ICriticalNotifyCompletion&,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>>&,Microsoft.FSharp.Core.Unit>>>,IcedTasks.CancellableTasks+CancellableTaskBuilder,IcedTasks.CancellableTaskSource<TResult1>,Microsoft.FSharp.Core.FSharpFunc<TResult1,Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,TResult2>>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,TResult2> [CompilationArgumentCountsAttribute([1,2])]
 method IcedTasks.CancellableTasks+CancellableTaskTailCallExtensions::static CancellableTaskBuilder.Bind<TResult1:0:;TOverall:0:;TResult2:0:;Builder:0:>(IcedTasks.CancellableTasks+CancellableTaskBuilder,IcedTasks.CancellableTaskSource<TResult1>,Microsoft.FSharp.Core.FSharpFunc<TResult1,Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,TResult2>>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TOverall,Builder>,TResult2> [CompilationArgumentCountsAttribute([1,2])]
 method IcedTasks.CancellableTasks+CancellableTaskTailCallExtensions::static CancellableTaskBuilder.BindReturn$W<TResult1:0:;TResult2:0:;a:0:>(Microsoft.FSharp.Core.FSharpFunc<a,Microsoft.FSharp.Core.FSharpFunc<System.Runtime.CompilerServices.ICriticalNotifyCompletion&,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.CompilerServices.ResumableStateMachine<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TResult2,a>>&,Microsoft.FSharp.Core.Unit>>>,IcedTasks.CancellableTasks+CancellableTaskBuilder,IcedTasks.CancellableTaskSource<TResult1>,Microsoft.FSharp.Core.FSharpFunc<TResult1,TResult2>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<TResult2,a>,TResult2> [CompilationArgumentCountsAttribute([1,2])]
@@ -31,13 +32,20 @@ method IcedTasks.CancellableTasks+CancellableTaskTailCallExtensions::static Canc
 method IcedTasks.CancellableTasks+CancellableTaskTailCallExtensions::static CancellableTaskBuilder.ReturnFromFinal<Awaiter:0:System.Runtime.CompilerServices.ICriticalNotifyCompletion;a:0:;b:0:>(IcedTasks.CancellableTasks+CancellableTaskBuilder,Awaiter) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<a,b>,a> [CompilationArgumentCountsAttribute([1,1])]
 method IcedTasks.CancellableTasks+CancellableTaskTailCallExtensions::static CancellableTaskBuilder.ReturnFromFinal<Awaiter:0:System.Runtime.CompilerServices.ICriticalNotifyCompletion;a:0:;b:0:>(IcedTasks.CancellableTasks+CancellableTaskBuilder,Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,Awaiter>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<a,b>,a> [CompilationArgumentCountsAttribute([1,1])]
 method IcedTasks.CancellableTasks+CancellableTaskTailCallExtensions::static CancellableTaskBuilder.ReturnFromFinal<T:0:>(IcedTasks.CancellableTasks+CancellableTaskBuilder,IcedTasks.CancellableTaskSource<T>) : Microsoft.FSharp.Core.CompilerServices.ResumableCode<IcedTasks.CancellableTaskBase+CancellableTaskBaseStateMachineData<T,System.Runtime.CompilerServices.AsyncTaskMethodBuilder<T>>,T> [CompilationArgumentCountsAttribute([1,1])]
+method IcedTasks.TailCallFlow::Apply() : System.Void []
+method IcedTasks.TailCallFlow::ToString() : System.String []
+method IcedTasks.TailCallFlow::static Capture() : IcedTasks.TailCallFlow []
 method IcedTasks.TailCallableCancellableTask`1::InvokeAtDepth(System.Threading.CancellationToken,System.Int32) : System.Threading.Tasks.Task<T> []
 method IcedTasks.TailCallableCancellableTask`1::StartTailCall(System.Threading.CancellationToken,System.Runtime.CompilerServices.AsyncTaskMethodBuilder<T>) : System.Void []
 property IcedTasks.CancellableTaskSource`1::CancellableTask(): Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>> {get}
 property IcedTasks.CancellableTaskTailCallDepth::static Bind(): System.Int32 {get}
+property IcedTasks.TailCallFlow::Context(): System.Threading.ExecutionContext {get}
+property IcedTasks.TailCallFlow::FlowSuppressed(): System.Boolean {get}
+property IcedTasks.TailCallFlow::SynchronizationContext(): System.Threading.SynchronizationContext {get}
 type IcedTasks.CancellableTaskSource static class : System.Object []
 type IcedTasks.CancellableTaskSource`1<T:0:> struct : System.ValueType []
 type IcedTasks.CancellableTaskTailCallDepth static class : System.Object [RequireQualifiedAccessAttribute()]
 type IcedTasks.CancellableTaskTailCall`1<T:0:> static class : System.Object []
 type IcedTasks.CancellableTasks+CancellableTaskTailCallExtensions static class : System.Object [AutoOpenAttribute()]
+type IcedTasks.TailCallFlow struct : System.ValueType []
 type IcedTasks.TailCallableCancellableTask`1<T:0:> abstract class : Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>> []

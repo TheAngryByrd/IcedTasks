@@ -71,6 +71,69 @@ module CancellableTaskTailCallDepth =
     let inline HasStackRoom () =
         RuntimeHelpers.TryEnsureSufficientExecutionStack()
 
+/// <summary>The flow state of a step at its tail call: its execution context, whether its flow is suppressed,
+/// and its synchronization context.</summary>
+/// <remarks>A step that hands over returns before its callee starts, and the method builder then restores the state
+/// of the thread. The next step starts with this state, as it would start inside the step.</remarks>
+[<Struct; NoComparison; NoEquality>]
+type TailCallFlow = {
+    /// The execution context of the step, captured with flow enabled.
+    Context: ExecutionContext | null
+    /// True when the step suppressed the flow of its execution context.
+    FlowSuppressed: bool
+    /// The synchronization context of the step.
+    SynchronizationContext: SynchronizationContext | null
+} with
+
+    /// <summary>Captures the flow state of the current thread.</summary>
+    static member Capture() : TailCallFlow =
+        let suppressed = ExecutionContext.IsFlowSuppressed()
+        // ExecutionContext.Capture returns null while flow is suppressed.
+        if suppressed then
+            ExecutionContext.RestoreFlow()
+
+        let context = ExecutionContext.Capture()
+
+        if suppressed then
+            ExecutionContext.SuppressFlow()
+            |> ignore
+
+        {
+            Context = context
+            FlowSuppressed = suppressed
+            SynchronizationContext = SynchronizationContext.Current
+        }
+
+    /// <summary>Makes the captured flow state the state of the current thread.</summary>
+    member this.Apply() =
+        match this.Context with
+        | null -> ()
+        | context ->
+            if not (Object.ReferenceEquals(context, ExecutionContext.Capture())) then
+                ExecutionContext.Restore context
+
+        if
+            this.FlowSuppressed
+            && not (ExecutionContext.IsFlowSuppressed())
+        then
+            ExecutionContext.SuppressFlow()
+            |> ignore
+
+        if
+            not (
+                Object.ReferenceEquals(SynchronizationContext.Current, this.SynchronizationContext)
+            )
+        then
+            SynchronizationContext.SetSynchronizationContext this.SynchronizationContext
+
+/// <summary>A tail call that waits for the loop of its chain.</summary>
+[<Struct; NoComparison; NoEquality>]
+type internal PendingTailCall = {
+    Callee: obj | null
+    Token: CancellationToken
+    Flow: TailCallFlow
+}
+
 /// <summary>Runs the tail calls of one chain in a loop on the current thread.</summary>
 /// <remarks>A chain of tail calls that complete synchronously then uses constant stack.</remarks>
 [<AbstractClass; Sealed>]
@@ -84,30 +147,7 @@ type CancellableTaskTailCall<'T> private () =
 #endif
 
     [<ThreadStatic; DefaultValue>]
-#if NULLABLE
-    static val mutable private next: obj | null
-#else
-    static val mutable private next: obj
-#endif
-
-    [<ThreadStatic; DefaultValue>]
-    static val mutable private nextToken: CancellationToken
-
-    [<ThreadStatic; DefaultValue>]
-#if NULLABLE
-    static val mutable private nextContext: ExecutionContext | null
-#else
-    static val mutable private nextContext: ExecutionContext
-#endif
-
-    static member private StartIn
-        (context: ExecutionContext, callee: TailCallableCancellableTask<'T>, ct, promise)
-        =
-        if Object.ReferenceEquals(context, ExecutionContext.Capture()) then
-            callee.StartTailCall(ct, promise)
-        else
-            ExecutionContext.Restore context
-            callee.StartTailCall(ct, promise)
+    static val mutable private pending: PendingTailCall
 
     /// <summary>Continues the chain that owns <paramref name="promise"/> with <paramref name="callee"/>.</summary>
     /// <remarks>Call this as the last action of a step. If this thread already runs the loop for the chain,
@@ -121,40 +161,39 @@ type CancellableTaskTailCall<'T> private () =
         let chain = promise.Task
 
         if Object.ReferenceEquals(CancellableTaskTailCall<'T>.driving, chain) then
-            CancellableTaskTailCall<'T>.next <- box callee
-            CancellableTaskTailCall<'T>.nextToken <- ct
-            CancellableTaskTailCall<'T>.nextContext <- ExecutionContext.Capture()
+            CancellableTaskTailCall<'T>.pending <- {
+                Callee = box callee
+                Token = ct
+                Flow = TailCallFlow.Capture()
+            }
         else
-            let previous = CancellableTaskTailCall<'T>.driving
-            let entry = ExecutionContext.Capture()
+            let previousDriving = CancellableTaskTailCall<'T>.driving
+            // Code that runs between a step's return and the next turn of the loop, such as an AsyncLocal change
+            // callback, can start another chain on this thread.
+            let previousPending = CancellableTaskTailCall<'T>.pending
+            let entry = TailCallFlow.Capture()
             CancellableTaskTailCall<'T>.driving <- chain
+            CancellableTaskTailCall<'T>.pending <- Unchecked.defaultof<PendingTailCall>
 
             try
                 callee.StartTailCall(ct, promise)
-
                 let mutable running = true
 
                 while running do
-                    match CancellableTaskTailCall<'T>.next with
+                    let step = CancellableTaskTailCall<'T>.pending
+
+                    match step.Callee with
                     | null -> running <- false
-                    | callee ->
-                        let callee = callee :?> TailCallableCancellableTask<'T>
-                        let ct = CancellableTaskTailCall<'T>.nextToken
-                        let context = CancellableTaskTailCall<'T>.nextContext
-                        CancellableTaskTailCall<'T>.next <- null
-                        CancellableTaskTailCall<'T>.nextContext <- null
+                    | next ->
+                        CancellableTaskTailCall<'T>.pending <- Unchecked.defaultof<PendingTailCall>
+                        step.Flow.Apply()
 
-                        match context with
-                        | null -> callee.StartTailCall(ct, promise)
-                        | context ->
-                            CancellableTaskTailCall<'T>.StartIn(context, callee, ct, promise)
+                        (next :?> TailCallableCancellableTask<'T>)
+                            .StartTailCall(step.Token, promise)
             finally
-                CancellableTaskTailCall<'T>.driving <- previous
-
-                match entry with
-                | null -> ()
-                | entry when Object.ReferenceEquals(entry, ExecutionContext.Capture()) -> ()
-                | entry -> ExecutionContext.Restore entry
+                CancellableTaskTailCall<'T>.driving <- previousDriving
+                CancellableTaskTailCall<'T>.pending <- previousPending
+                entry.Apply()
 
 /// <summary>A CancellableTask as a source of <c>cancellableTask</c>.</summary>
 /// <remarks>The source keeps the CancellableTask object, so that a tail <c>return!</c> can find out if it is

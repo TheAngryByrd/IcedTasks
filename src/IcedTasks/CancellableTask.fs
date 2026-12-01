@@ -281,6 +281,7 @@ module CancellableTasks =
 
         /// Specify a Source of CancellationToken -> Task<_> on the real type to allow type inference to work
 #if NET10_0_OR_GREATER
+        [<CompiledName("SourceCancellableTask")>]
         member inline _.Source(x: CancellationToken -> Task<'T>) : CancellableTaskSource<'T> = {
             CancellableTask = x
         }
