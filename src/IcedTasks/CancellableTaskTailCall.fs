@@ -147,11 +147,18 @@ type CancellableTaskTailCall<'T> private () =
 #endif
 
     [<ThreadStatic; DefaultValue>]
+#if NULLABLE
+    static val mutable private drivingScheduler: TaskScheduler | null
+#else
+    static val mutable private drivingScheduler: TaskScheduler
+#endif
+
+    [<ThreadStatic; DefaultValue>]
     static val mutable private pending: PendingTailCall
 
     /// <summary>Continues the chain that owns <paramref name="promise"/> with <paramref name="callee"/>.</summary>
-    /// <remarks>Call this as the last action of a step. If this thread already runs the loop for the chain,
-    /// the loop starts the callee after the current step returns.</remarks>
+    /// <remarks>Call this as the last action of a step. If this thread already runs the loop for the chain on the current
+    /// <see cref="T:System.Threading.Tasks.TaskScheduler"/>, the loop starts the callee after the current step returns.</remarks>
     static member Call
         (
             callee: TailCallableCancellableTask<'T>,
@@ -160,7 +167,14 @@ type CancellableTaskTailCall<'T> private () =
         ) : unit =
         let chain = promise.Task
 
-        if Object.ReferenceEquals(CancellableTaskTailCall<'T>.driving, chain) then
+        // A step that resumes inline inside the loop's call is on the thread of the loop, but can be on another scheduler.
+        if
+            Object.ReferenceEquals(CancellableTaskTailCall<'T>.driving, chain)
+            && Object.ReferenceEquals(
+                CancellableTaskTailCall<'T>.drivingScheduler,
+                TaskScheduler.Current
+            )
+        then
             CancellableTaskTailCall<'T>.pending <- {
                 Callee = box callee
                 Token = ct
@@ -168,11 +182,13 @@ type CancellableTaskTailCall<'T> private () =
             }
         else
             let previousDriving = CancellableTaskTailCall<'T>.driving
+            let previousScheduler = CancellableTaskTailCall<'T>.drivingScheduler
             // Code that runs between a step's return and the next turn of the loop, such as an AsyncLocal change
             // callback, can start another chain on this thread.
             let previousPending = CancellableTaskTailCall<'T>.pending
             let entry = TailCallFlow.Capture()
             CancellableTaskTailCall<'T>.driving <- chain
+            CancellableTaskTailCall<'T>.drivingScheduler <- TaskScheduler.Current
             CancellableTaskTailCall<'T>.pending <- Unchecked.defaultof<PendingTailCall>
 
             try
@@ -192,6 +208,7 @@ type CancellableTaskTailCall<'T> private () =
                             .StartTailCall(step.Token, promise)
             finally
                 CancellableTaskTailCall<'T>.driving <- previousDriving
+                CancellableTaskTailCall<'T>.drivingScheduler <- previousScheduler
                 CancellableTaskTailCall<'T>.pending <- previousPending
                 entry.Apply()
 

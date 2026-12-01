@@ -498,9 +498,11 @@ module RuntimeCancellableTasks =
                         let owned = Object.ReferenceEquals(entry.Owner, callable)
                         let depth = if owned then entry.Depth else 0
                         let driver = if owned then entry.Driver else null
+                        let step = if owned then entry.Step else 0L
                         entry.Owner <- null
                         entry.Depth <- 0
                         entry.Driver <- null
+                        entry.Step <- 0L
                         entry.Next <- null
 
                         if ct.IsCancellationRequested then
@@ -538,7 +540,7 @@ module RuntimeCancellableTasks =
                                             RuntimeTailCallDriver<'T>.Drive(callee, ct)
                                         )
                                 | driver ->
-                                    (driver :?> RuntimeTailCallDriver<'T>).HandOver callee
+                                    (driver :?> RuntimeTailCallDriver<'T>).HandOver(callee, step)
                                     result
                     )
 

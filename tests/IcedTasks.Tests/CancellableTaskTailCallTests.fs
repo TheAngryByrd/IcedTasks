@@ -123,6 +123,21 @@ module CancellableTaskTailCallTests =
                         (n - 1)
         }
 
+    /// A tail loop in which each step first binds a synchronous tail chain that passes the depth limit.
+    let rec private framesAfterInnerChain (n: int) : CancellableTask<int> =
+        cancellableTask {
+            let! _ =
+                sumTo
+                    0L
+                    (CancellableTaskTailCallDepth.Bind
+                     + 20)
+
+            if n = 0 then
+                return StackTrace().FrameCount
+            else
+                return! framesAfterInnerChain (n - 1)
+        }
+
     let rec private isEven (n: int) : CancellableTask<bool> =
         cancellableTask { if n = 0 then return true else return! isOdd (n - 1) }
 
@@ -246,6 +261,19 @@ module CancellableTaskTailCallTests =
             <| fun () ->
                 requireLimitBetween 0 1000
                 let shallow, deep, growth = frameGrowth staticFrames
+
+                Expect.isLessThan
+                    growth
+                    100
+                    $"Frames at depth 1000: {shallow}, at depth 5000: {deep}."
+
+            testCase
+                "A tail loop whose steps each bind a synchronous chain past the depth limit has the same number of frames at depth 1000 and 5000"
+            <| fun () ->
+                requireLimitBetween 0 1000
+
+                let shallow, deep, growth =
+                    frameGrowth (fun n -> resultOf (framesAfterInnerChain n CancellationToken.None))
 
                 Expect.isLessThan
                     growth
@@ -770,6 +798,164 @@ module CancellableTaskTailCallTests =
                     (Object.ReferenceEquals(entered.Value, pair.ExclusiveScheduler))
                     "The callee starts on the exclusive scheduler"
 
+            testCase
+                "A step that resumes inline while the loop calls an older step of the chain continues to the last step"
+            <| fun () ->
+                let n = depth ()
+                let first = TaskCompletionSource<int>()
+                let second = TaskCompletionSource<int>()
+                let last = TaskCompletionSource<int>()
+                let armed = ref true
+                let held = ref None
+
+                let completedEarly, task =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let caller = Thread.CurrentThread.ManagedThreadId
+
+                            // After the first step suspends, another thread resumes it, and the caller thread then resumes the second step inline.
+                            let marker =
+                                AsyncLocal<int>(fun change ->
+                                    if
+                                        armed.Value
+                                        && Thread.CurrentThread.ManagedThreadId = caller
+                                        && change.ThreadContextChanged
+                                        && change.PreviousValue = 1
+                                        && change.CurrentValue = 0
+                                    then
+                                        armed.Value <- false
+
+                                        // An exception from this callback stops the process (ExecutionContext.OnValuesChanged).
+                                        held.Value <-
+                                            Some(
+                                                try
+                                                    let sender =
+                                                        Thread(fun () -> first.SetResult 1)
+
+                                                    sender.Start()
+                                                    let joined = sender.Join deadline
+
+                                                    if joined then
+                                                        second.SetResult 2
+
+                                                    Ok joined
+                                                with e ->
+                                                    Error e
+                                            )
+                                )
+
+                            let leaf: CancellableTask<int> = cancellableTask { return! last.Task }
+
+                            let secondStep: CancellableTask<int> =
+                                cancellableTask {
+                                    let! _ = second.Task.ConfigureAwait(false)
+                                    return! leaf
+                                }
+
+                            let firstStep: CancellableTask<int> =
+                                cancellableTask {
+                                    marker.Value <- 1
+                                    let! _ = first.Task.ConfigureAwait(false)
+                                    return! secondStep
+                                }
+
+                            let task = chain n -1 ignore firstStep CancellationToken.None
+                            task.IsCompleted, task
+                        )
+
+                last.SetResult 87
+
+                Expect.equal
+                    held.Value
+                    (Some(Ok true))
+                    "Both steps resumed while the caller thread returned from the first step"
+
+                Expect.isFalse completedEarly "The chain does not complete before the last step"
+                Expect.equal (resultOf task) 87 "The result of the last step"
+
+            testCase
+                "A step that resumes inline on another TaskScheduler before its call returns starts its callee there"
+            <| fun () ->
+                let n = depth ()
+                let pair = ConcurrentExclusiveSchedulerPair()
+                let gate = TaskCompletionSource<int>()
+                let armed = ref true
+                let released = ref None
+                let resumed = ref None
+                let entered = ref None
+
+                let callee: CancellableTask<int> =
+                    cancellableTask {
+                        entered.Value <- Some TaskScheduler.Current
+                        return 42
+                    }
+
+                let run () =
+                    let caller = Thread.CurrentThread.ManagedThreadId
+
+                    // After the step suspends, the caller thread resumes it inline in a task on the default scheduler.
+                    let marker =
+                        AsyncLocal<int>(fun change ->
+                            if
+                                armed.Value
+                                && Thread.CurrentThread.ManagedThreadId = caller
+                                && change.ThreadContextChanged
+                                && change.PreviousValue = 1
+                                && change.CurrentValue = 0
+                            then
+                                armed.Value <- false
+
+                                // An exception from this callback stops the process (ExecutionContext.OnValuesChanged).
+                                released.Value <-
+                                    Some(
+                                        try
+                                            let release = new Task(fun () -> gate.SetResult 1)
+                                            release.RunSynchronously TaskScheduler.Default
+                                            Ok entered.Value.IsSome
+                                        with e ->
+                                            Error e
+                                    )
+                        )
+
+                    let step: CancellableTask<int> =
+                        cancellableTask {
+                            marker.Value <- 1
+                            let! _ = gate.Task.ConfigureAwait(false)
+                            resumed.Value <- Some TaskScheduler.Current
+                            return! callee
+                        }
+
+                    chain n -1 ignore step CancellationToken.None
+
+                let started =
+                    Task.Factory.StartNew(
+                        run,
+                        CancellationToken.None,
+                        TaskCreationOptions.None,
+                        pair.ExclusiveScheduler
+                    )
+
+                let result = resultOf (resultOf started)
+                pair.Complete()
+
+                Expect.equal
+                    released.Value
+                    (Some(Ok true))
+                    "The callee starts before the release of the step returns"
+
+                Expect.equal result 42 "The result of the callee"
+
+                Expect.equal
+                    resumed.Value
+                    (Some TaskScheduler.Default)
+                    "The step resumes on the default scheduler"
+
+                Expect.equal
+                    entered.Value
+                    (Some TaskScheduler.Default)
+                    "The callee starts on the scheduler where the step resumed"
+
             testCase "A try/with around a tail chain catches the exception of the last step"
             <| fun () ->
                 let n = depth ()
@@ -1103,10 +1289,11 @@ module CancellableTaskTailCallTests =
             <| fun () ->
                 for depth in
                     [
+                        0
                         3
                         beyondLimit ()
                     ] do
-                    let error, owner, stateDepth, driver, calling =
+                    let error, owner, stateDepth, driver, step, calling =
                         onThread
                             largeStack
                             (fun () ->
@@ -1123,7 +1310,13 @@ module CancellableTaskTailCallTests =
                                     )
 
                                 let state = RuntimeTailCallState.Current
-                                error, state.Owner, state.Depth, state.Driver, state.Calling
+
+                                error,
+                                state.Owner,
+                                state.Depth,
+                                state.Driver,
+                                state.Step,
+                                state.Calling
                             )
 
                     Expect.isTrue
@@ -1133,6 +1326,7 @@ module CancellableTaskTailCallTests =
                     Expect.isNull owner $"Depth {depth}: Owner"
                     Expect.equal stateDepth 0 $"Depth {depth}: Depth"
                     Expect.isNull driver $"Depth {depth}: Driver"
+                    Expect.equal step 0L $"Depth {depth}: Step"
                     Expect.isNull calling $"Depth {depth}: Calling"
 
             testCase
@@ -1145,11 +1339,14 @@ module CancellableTaskTailCallTests =
                 adapter.Body <- fun _ -> Task.FromResult 49
                 let asFunction: CancellableTask<int> = unbox (box adapter)
 
+                let marker = AsyncLocal<obj>()
+
                 let step: CancellableTask<int> =
                     cancellableTask {
                         let! _ = gate.Task.ConfigureAwait(false)
                         resumed.Value <- Thread.CurrentThread.ManagedThreadId
-                        return! asFunction
+                        marker.Value <- obj ()
+                        return! chain 3 -1 ignore asFunction
                     }
 
                 let task =
@@ -1157,7 +1354,7 @@ module CancellableTaskTailCallTests =
                         largeStack
                         (fun () -> chain depth -1 ignore step CancellationToken.None)
 
-                let releaser, completed, owner, driver, calling, handback =
+                let releaser, completed, owner, driver, calling, handback, handbackContext =
                     onThread
                         largeStack
                         (fun () ->
@@ -1169,7 +1366,8 @@ module CancellableTaskTailCallTests =
                             state.Owner,
                             state.Driver,
                             state.Calling,
-                            state.Handback
+                            state.Handback,
+                            state.HandbackFlow.Context
                         )
 
                 Expect.equal
@@ -1183,6 +1381,7 @@ module CancellableTaskTailCallTests =
                 Expect.isNull driver "Driver"
                 Expect.isNull calling "Calling"
                 Expect.isNull handback "Handback"
+                Expect.isNull handbackContext "The context of HandbackFlow"
 
             testCase "A ReturnFromFinal outside Run does not change the next body on the thread"
             <| fun () ->
