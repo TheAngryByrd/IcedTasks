@@ -649,6 +649,263 @@ module CancellableTaskTailCallTests =
                     entered
                     pumpThread
                     "The callee does not start on the thread of the SynchronizationContext"
+
+            testCase
+                "A step that resumes on another thread and hands over before its caller continues starts its callee there"
+            <| fun () ->
+                let n = depth ()
+                let gate = TaskCompletionSource<int>()
+                let resumed = ref -1
+                let entered = ref -1
+                let held = ref None
+
+                let callee: CancellableTask<int> =
+                    cancellableTask {
+                        entered.Value <- Thread.CurrentThread.ManagedThreadId
+                        return 42
+                    }
+
+                let callerThread, result =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let caller = Thread.CurrentThread.ManagedThreadId
+
+                            // The caller thread waits here after the step suspends and before the caller of the step continues.
+                            let marker =
+                                AsyncLocal<int>(fun change ->
+                                    if
+                                        Thread.CurrentThread.ManagedThreadId = caller
+                                        && change.ThreadContextChanged
+                                        && change.PreviousValue = 1
+                                        && change.CurrentValue = 0
+                                        && held.Value.IsNone
+                                    then
+                                        // An exception from this callback stops the process (ExecutionContext.OnValuesChanged).
+                                        held.Value <-
+                                            Some(
+                                                try
+                                                    let sender =
+                                                        Thread(fun () -> gate.SetResult 1)
+
+                                                    sender.Start()
+                                                    Ok(sender.Join deadline)
+                                                with e ->
+                                                    Error e
+                                            )
+                                )
+
+                            let step: CancellableTask<int> =
+                                cancellableTask {
+                                    marker.Value <- 1
+                                    let! _ = gate.Task.ConfigureAwait(false)
+                                    resumed.Value <- Thread.CurrentThread.ManagedThreadId
+                                    return! callee
+                                }
+
+                            caller, resultOf (chain n -1 ignore step CancellationToken.None)
+                        )
+
+                Expect.equal
+                    held.Value
+                    (Some(Ok true))
+                    "The step resumed and finished while the caller thread waited"
+
+                Expect.equal result 42 "The result of the callee"
+
+                Expect.equal
+                    entered.Value
+                    resumed.Value
+                    "The callee starts on the thread where the step resumed"
+
+                Expect.notEqual
+                    entered.Value
+                    callerThread
+                    "The callee does not start on the caller thread"
+
+            testCase
+                "A step that resumes on an exclusive TaskScheduler starts its callee on that scheduler"
+            <| fun () ->
+                let n = depth ()
+                let pair = ConcurrentExclusiveSchedulerPair()
+
+                let gate =
+                    TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                let resumed = ref TaskScheduler.Default
+                let entered = ref TaskScheduler.Default
+
+                let callee: CancellableTask<int> =
+                    cancellableTask {
+                        entered.Value <- TaskScheduler.Current
+                        return 42
+                    }
+
+                let step: CancellableTask<int> =
+                    cancellableTask {
+                        let! _ = gate.Task
+                        resumed.Value <- TaskScheduler.Current
+                        return! callee
+                    }
+
+                let started =
+                    Task.Factory.StartNew(
+                        (fun () -> chain n -1 ignore step CancellationToken.None),
+                        CancellationToken.None,
+                        TaskCreationOptions.None,
+                        pair.ExclusiveScheduler
+                    )
+
+                let task = resultOf started
+                gate.SetResult 1
+                let result = resultOf task
+                pair.Complete()
+                Expect.equal result 42 "The result of the callee"
+
+                Expect.isTrue
+                    (Object.ReferenceEquals(resumed.Value, pair.ExclusiveScheduler))
+                    "The step resumes on the exclusive scheduler"
+
+                Expect.isTrue
+                    (Object.ReferenceEquals(entered.Value, pair.ExclusiveScheduler))
+                    "The callee starts on the exclusive scheduler"
+
+            testCase "A try/with around a tail chain catches the exception of the last step"
+            <| fun () ->
+                let n = depth ()
+
+                let work: CancellableTask<int> =
+                    cancellableTask {
+                        try
+                            return! chain n -1 ignore (saveThatFails 0)
+                        with e ->
+                            return (if e.Message = "save failed" then 37 else -1)
+                    }
+
+                Expect.equal (resultOf (work CancellationToken.None)) 37 "The result of the handler"
+
+            testCase "A tail return! in a with handler runs the chain"
+            <| fun () ->
+                let n = depth ()
+
+                let work: CancellableTask<int> =
+                    cancellableTask {
+                        try
+                            return failwith "first"
+                        with _ ->
+                            return! chainWithYield n 1 ignore (plusOne 4)
+                    }
+
+                Expect.equal (resultOf (work CancellationToken.None)) 5 "The result of the chain"
+
+            testCase
+                "A try/finally around a tail chain runs the finally block once, after the last step"
+            <| fun () ->
+                let n = depth ()
+                let events = ConcurrentQueue<string>()
+
+                let last: CancellableTask<int> =
+                    cancellableTask {
+                        do! Task.Yield()
+                        events.Enqueue "last"
+                        return 5
+                    }
+
+                let work: CancellableTask<int> =
+                    cancellableTask {
+                        try
+                            return! chain n -1 ignore last
+                        finally
+                            events.Enqueue "finally"
+                    }
+
+                Expect.equal (resultOf (work CancellationToken.None)) 5 "The result of the chain"
+
+                Expect.sequenceEqual
+                    events
+                    [
+                        "last"
+                        "finally"
+                    ]
+                    "The order of the events"
+
+            testCase "A use around a tail chain disposes once, after the last step"
+            <| fun () ->
+                let n = depth ()
+                let events = ConcurrentQueue<string>()
+
+                let last: CancellableTask<int> =
+                    cancellableTask {
+                        do! Task.Yield()
+                        events.Enqueue "last"
+                        return 5
+                    }
+
+                let work: CancellableTask<int> =
+                    cancellableTask {
+                        use _ =
+                            { new IDisposable with
+                                member _.Dispose() = events.Enqueue "dispose"
+                            }
+
+                        return! chain n -1 ignore last
+                    }
+
+                Expect.equal (resultOf (work CancellationToken.None)) 5 "The result of the chain"
+
+                Expect.sequenceEqual
+                    events
+                    [
+                        "last"
+                        "dispose"
+                    ]
+                    "The order of the events"
+
+            testCase
+                "A use of an IAsyncDisposable around a tail chain disposes once, and the task waits for the disposal"
+            <| fun () ->
+                let n = depth ()
+                let events = ConcurrentQueue<string>()
+
+                let disposing =
+                    TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                let release =
+                    TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                let last: CancellableTask<int> =
+                    cancellableTask {
+                        do! Task.Yield()
+                        events.Enqueue "last"
+                        return 5
+                    }
+
+                let work: CancellableTask<int> =
+                    cancellableTask {
+                        use _ =
+                            { new IAsyncDisposable with
+                                member _.DisposeAsync() =
+                                    events.Enqueue "dispose"
+                                    disposing.SetResult()
+                                    ValueTask(release.Task :> Task)
+                            }
+
+                        return! chain n -1 ignore last
+                    }
+
+                let task = work CancellationToken.None
+                resultOf disposing.Task
+                Expect.isFalse task.IsCompleted "The task waits for the disposal"
+                release.SetResult()
+                Expect.equal (resultOf task) 5 "The result of the chain"
+
+                Expect.sequenceEqual
+                    events
+                    [
+                        "last"
+                        "dispose"
+                    ]
+                    "The order of the events"
         ]
 
     let private sourceTests =
@@ -840,6 +1097,92 @@ module CancellableTaskTailCallTests =
                         )
 
                 Expect.isFalse alive "The adapter is collected while the thread is alive"
+
+            testCase
+                "A tail call to an adapter that throws faults the chain and leaves no state on the thread, below and above the limit"
+            <| fun () ->
+                for depth in
+                    [
+                        3
+                        beyondLimit ()
+                    ] do
+                    let error, owner, stateDepth, driver, calling =
+                        onThread
+                            largeStack
+                            (fun () ->
+                                let adapter = RuntimeTailCallable<int>()
+
+                                adapter.Body <-
+                                    fun _ -> raise (InvalidOperationException "adapter")
+
+                                let asFunction: CancellableTask<int> = unbox (box adapter)
+
+                                let error =
+                                    exceptionOf (
+                                        chain depth -1 ignore asFunction CancellationToken.None
+                                    )
+
+                                let state = RuntimeTailCallState.Current
+                                error, state.Owner, state.Depth, state.Driver, state.Calling
+                            )
+
+                    Expect.isTrue
+                        (error :? InvalidOperationException)
+                        $"Depth {depth}: the exception of the adapter: {error}"
+
+                    Expect.isNull owner $"Depth {depth}: Owner"
+                    Expect.equal stateDepth 0 $"Depth {depth}: Depth"
+                    Expect.isNull driver $"Depth {depth}: Driver"
+                    Expect.isNull calling $"Depth {depth}: Calling"
+
+            testCase
+                "The thread that resumes a driven step and runs the rest of the chain keeps no state"
+            <| fun () ->
+                let depth = beyondLimit ()
+                let gate = TaskCompletionSource<int>()
+                let resumed = ref -1
+                let adapter = RuntimeTailCallable<int>()
+                adapter.Body <- fun _ -> Task.FromResult 49
+                let asFunction: CancellableTask<int> = unbox (box adapter)
+
+                let step: CancellableTask<int> =
+                    cancellableTask {
+                        let! _ = gate.Task.ConfigureAwait(false)
+                        resumed.Value <- Thread.CurrentThread.ManagedThreadId
+                        return! asFunction
+                    }
+
+                let task =
+                    onThread
+                        largeStack
+                        (fun () -> chain depth -1 ignore step CancellationToken.None)
+
+                let releaser, completed, owner, driver, calling, handback =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            gate.SetResult 1
+                            let state = RuntimeTailCallState.Current
+
+                            Thread.CurrentThread.ManagedThreadId,
+                            task.IsCompleted,
+                            state.Owner,
+                            state.Driver,
+                            state.Calling,
+                            state.Handback
+                        )
+
+                Expect.equal
+                    resumed.Value
+                    releaser
+                    "The step resumes on the thread that opens the gate"
+
+                Expect.isTrue completed "The chain completes on that thread"
+                Expect.equal (resultOf task) 49 "The result of the adapter"
+                Expect.isNull owner "Owner"
+                Expect.isNull driver "Driver"
+                Expect.isNull calling "Calling"
+                Expect.isNull handback "Handback"
 
             testCase "A ReturnFromFinal outside Run does not change the next body on the thread"
             <| fun () ->

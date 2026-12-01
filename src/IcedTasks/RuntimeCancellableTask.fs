@@ -497,10 +497,10 @@ module RuntimeCancellableTasks =
                         let entry = RuntimeTailCallState.Current
                         let owned = Object.ReferenceEquals(entry.Owner, callable)
                         let depth = if owned then entry.Depth else 0
-                        let handoff = if owned then entry.Handoff else null
+                        let driver = if owned then entry.Driver else null
                         entry.Owner <- null
                         entry.Depth <- 0
-                        entry.Handoff <- null
+                        entry.Driver <- null
                         entry.Next <- null
 
                         if ct.IsCancellationRequested then
@@ -516,7 +516,7 @@ module RuntimeCancellableTasks =
                                 state.Next <- null
                                 let callee = callee :?> RuntimeTailCallable<'T>
 
-                                match handoff with
+                                match driver with
                                 | null ->
                                     if
                                         depth < CancellableTaskTailCallDepth.Bind
@@ -524,18 +524,21 @@ module RuntimeCancellableTasks =
                                     then
                                         state.Owner <- box callee
                                         state.Depth <- depth + 1
-                                        let next = callee.Body ct
-                                        state.Owner <- null
-                                        state.Depth <- 0
+
+                                        let next =
+                                            try
+                                                callee.Body ct
+                                            finally
+                                                state.Owner <- null
+                                                state.Depth <- 0
+
                                         AsyncHelpers.Await next
                                     else
                                         AsyncHelpers.Await(
                                             RuntimeTailCallDriver<'T>.Drive(callee, ct)
                                         )
-                                | handoff ->
-                                    let handoff = handoff :?> RuntimeTailCallHandoff<'T>
-                                    handoff.Next <- box callee
-                                    handoff.Flow <- TailCallFlow.Capture()
+                                | driver ->
+                                    (driver :?> RuntimeTailCallDriver<'T>).HandOver callee
                                     result
                     )
 
@@ -569,7 +572,8 @@ module RuntimeCancellableTasks =
         /// Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
         /// <remarks>Only the computation expression calls this member, for a <c>return!</c> in tail position.
         /// A direct call outside a <c>Run</c> body leaves the callee for the next body that ends on the thread.</remarks>
-        [<NoDynamicInvocation>]
+        [<NoDynamicInvocation;
+          System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
         member inline _.ReturnFromFinal
             (source: RuntimeCancellableTaskSource<'T>)
             : CancellationToken -> 'T =

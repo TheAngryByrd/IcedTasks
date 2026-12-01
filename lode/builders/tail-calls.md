@@ -6,9 +6,9 @@ A tail `return!` of a `cancellableTask` value is a tail call in the `net10.0` an
 |---|---|
 | `CancellableTaskTailCall.fs` | `TailCallableCancellableTask<'T>`, `CancellableTaskTailCallDepth` (setting, `Bind`, `HasStackRoom`), `TailCallFlow` (flow state of a step), `PendingTailCall` (internal), `CancellableTaskTailCall<'T>.Call` (the loop on each thread), `CancellableTaskSource<'T>` |
 | `CancellableTaskBuilderBase.fs` | data fields `TailCallPromise`, `IsTailCall`, `TailDepth` |
-| `CancellableTask.fs` | `Run`/`RunDynamic` return an object expression with `Invoke`, `InvokeAtDepth`, `StartTailCall`. `Source` returns the struct. Module `CancellableTaskTailCallExtensions` has `ReturnFromFinal`, `ReturnFrom`, `Bind`, `BindReturn`, `MergeSources` for the struct. |
-| `RuntimeTailCall.fs` | `RuntimeTailCallable<'T>` (`Body` set once by `Run`), `RuntimeTailCallState` (per thread: `Owner`, `Depth`, `Handoff`, `Next`), `RuntimeTailCallHandoff<'T>` (`Next`, `Flow`), `RuntimeTailCallDriver<'T>.Drive`, `RuntimeCancellableTaskSource<'T>` |
-| `RuntimeCancellableTask.fs` | `RuntimeCancellableTaskBuilder.Run` and module `RuntimeTailCallExtensions` |
+| `CancellableTask.fs` | `Run`/`RunDynamic` return an object expression with `Invoke`, `InvokeAtDepth`, `StartTailCall`. `Source` returns the struct. The intrinsic extension `type CancellableTaskBuilder with` (same module and file) has `ReturnFromFinal`, `ReturnFrom`, `Bind`, `BindReturn`, `MergeSources` for the struct. |
+| `RuntimeTailCall.fs` | `RuntimeTailCallable<'T>` (`Body` set once by `Run`), `RuntimeTailCallState` (per thread: `Owner`, `Depth`, `Driver`, `Next`, `Calling`, `Handback`, `HandbackFlow`, internal `Step`), `RuntimeTailCallDriver<'T>` (`Drive`, `HandOver`, the loop), `RuntimeCancellableTaskSource<'T>` |
+| `RuntimeCancellableTask.fs` | `RuntimeCancellableTaskBuilder.Run` and the intrinsic extension `type RuntimeCancellableTaskBuilder with` (`ReturnFromFinal` and the struct overloads) |
 
 ## Decision flow
 
@@ -23,7 +23,7 @@ flowchart TD
 ```
 
 ```fsharp
-// src/IcedTasks/CancellableTask.fs (CancellableTaskTailCallExtensions, simplified)
+// src/IcedTasks/CancellableTask.fs (type CancellableTaskBuilder with, simplified)
 match box source.CancellableTask with
 | :? TailCallableCancellableTask<'T> as callee when
     sm.Data.IsTailCall || sm.Data.TailDepth >= CancellableTaskTailCallDepth.Bind
@@ -48,8 +48,13 @@ match box source.CancellableTask with
 - `TailCallFlow.Capture` records the step's `ExecutionContext` (with `RestoreFlow` and `SuppressFlow` around the capture when flow is suppressed, because `Capture` returns null then), the suppression, and `SynchronizationContext.Current`. `Apply` makes them current before the next step. `AsyncMethodBuilderCore.Start` restores the thread's context and `SynchronizationContext` when a step returns, so without this the next step starts with the state from before the step. The loop applies the entry state at the end.
 - `CancellableTaskTailCallDepth.Bind` is read one time: `AppContext` `IcedTasks.CancellableTask.TailCallBindDepth`, then the environment variable `IcedTasks__CancellableTask__TailCallBindDepth`, then 64. An incorrect value gives 64.
 - Runtime async: `ReturnFromFinal` writes `RuntimeTailCallState.Current.Next`, and `Run` reads it in the same synchronous part of the same method. `Run` reads `RuntimeTailCallState.Current` again after the body, because the body can continue on another thread.
-- Runtime async: a caller sets `Owner` to the callable whose `Body` it calls, with `Depth` and `Handoff`. A body reads `Depth` and `Handoff` only when `Owner` is its own callable, then clears `Owner`, `Depth`, `Handoff`, and `Next`. So a body that is not from `Run` (an adapter) or a nested body cannot take the handoff of another body, and a `ReturnFromFinal` outside `Run` leaves nothing for the next body.
-- Runtime async: `RuntimeTailCallDriver` is a loop with an `AsyncTaskMethodBuilder<'T>` promise. A step that completes at once continues the loop. A step that suspends gets a `ContinueWith` with `ExecuteSynchronously` and `TaskScheduler.Default`, which runs on the thread that completes the step, also when that thread has a `SynchronizationContext` (an `await` continuation without a context is queued to the thread pool there). The driver applies the step's `TailCallFlow` and starts the next step on that thread, as it would start inside the step. It captures no `SynchronizationContext` and posts nothing. `GetResult` of the step gives the original exception object to `SetException`. After each `Body` call, the driver clears `Owner` and `Handoff`, because a body that is not from `Run` does not clear them.
+- Runtime async: a caller sets `Owner` to the callable whose `Body` it calls, with `Depth` and `Driver`. A body reads `Depth` and `Driver` only when `Owner` is its own callable, then clears `Owner`, `Depth`, `Driver`, and `Next`. So a body that is not from `Run` (an adapter) or a nested body cannot take the driver of another body, and a `ReturnFromFinal` outside `Run` leaves nothing for a body that ends without a suspension. The caller clears `Owner`, `Depth`, and `Driver` in a `finally` after the `Body` call, because a body that is not from `Run` does not clear them, and it can throw.
+- Runtime async: below the limit, `Run` binds `callee.Body ct` to a local and then awaits it. `AsyncHelpers.Await(f ())` with a method that is not async makes the runtime add a `TransparentAwait` line to the exception trace for each level.
+- Runtime async: `RuntimeTailCallDriver` has an `AsyncTaskMethodBuilder<'T>` promise and a step counter `started`. Its loop sets `Calling` to itself around each `Body` call. A driven step that makes a tail call calls `HandOver`:
+  - When `Calling` of its thread is this driver, the step has not suspended. It puts the callee and its `TailCallFlow` in `Handback`, and the loop applies the flow and runs the callee.
+  - Otherwise the step resumed after a suspension. `HandOver` runs the loop on that thread, inside the step, as a direct call would. So the next step starts on the thread, the `SynchronizationContext`, and the `TaskScheduler` where the step resumed. No code outside the step decides where the next step runs.
+- Runtime async: only the loop that started the newest step completes the promise. When a step ends with no `Handback`, the loop calls `Complete` at once (completed task) or from a `ContinueWith` (pending task). `Complete` does nothing when `started` changed, because then the step handed over after it resumed. `GetResult` gives the original exception object to `SetException`.
+- Runtime async: the loop saves `Calling`, `Handback`, and `HandbackFlow` before each `Body` call and restores them after it, as the state-machine `Call` saves `driving` and `pending`. An `AsyncLocal` change callback can start another chain on the thread after a step sets `Handback` and before its loop reads it.
 - Runtime async: a direct call of `ReturnFromFinal` outside a `Run` body leaves `Next` on the thread, and the next body that ends there runs it. Only the computation expression must call `ReturnFromFinal`.
 - Runtime async: `Run` is one closure with one parameter, and its whole body is one `__runtimeAsyncReturn` block. A block inside an `if`, a delegate, or an object expression makes F# allocate a closure on each call.
 
