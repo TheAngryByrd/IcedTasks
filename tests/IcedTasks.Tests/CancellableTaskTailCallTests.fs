@@ -357,18 +357,22 @@ module CancellableTaskTailCallTests =
 
             testCase "A trace above the depth limit stops at the depth limit"
             <| fun () ->
-                requireLimitBetween 0 100_000
+                requireLimitBetween 0 10_000
+
+                let depth =
+                    CancellableTaskTailCallDepth.Bind
+                    + 1000
 
                 let e =
                     onThread
                         largeStack
-                        (fun () -> exceptionOf (throwAt (exn "boom") 1000 CancellationToken.None))
+                        (fun () -> exceptionOf (throwAt (exn "boom") depth CancellationToken.None))
 
                 Expect.isLessThanOrEqual
                     (traceLines e)
                     (CancellableTaskTailCallDepth.Bind
                      + 10)
-                    $"Trace at depth 1000:{Environment.NewLine}{e.StackTrace}"
+                    $"Trace at depth {depth}:{Environment.NewLine}{e.StackTrace}"
 
             testCase "The trace of a short chain includes the caller"
             <| fun () ->
@@ -599,6 +603,52 @@ module CancellableTaskTailCallTests =
 
                 gate.SetResult 41
                 Expect.equal (resultOf task) 42 "The result of the last step"
+
+            testCase
+                "A step that resumes off the SynchronizationContext starts its callee on the same thread"
+            <| fun () ->
+                let gate =
+                    TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                let mutable resumed = -1
+                let mutable entered = -1
+
+                let callee: CancellableTask<int> =
+                    cancellableTask {
+                        entered <- Thread.CurrentThread.ManagedThreadId
+                        return 42
+                    }
+
+                let leave: CancellableTask<int> =
+                    cancellableTask {
+                        let! _ = gate.Task.ConfigureAwait(false)
+                        resumed <- Thread.CurrentThread.ManagedThreadId
+                        return! callee
+                    }
+
+                let pumpThread, result =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let pump = PumpContext()
+                            SynchronizationContext.SetSynchronizationContext pump
+                            let task = chain (depth ()) -1 ignore leave CancellationToken.None
+                            gate.SetResult 1
+                            pump.RunUntilComplete task
+                            Thread.CurrentThread.ManagedThreadId, resultOf task
+                        )
+
+                Expect.equal result 42 "The result of the callee"
+
+                Expect.equal
+                    entered
+                    resumed
+                    "The callee starts on the thread where the step resumed"
+
+                Expect.notEqual
+                    entered
+                    pumpThread
+                    "The callee does not start on the thread of the SynchronizationContext"
         ]
 
     let private sourceTests =
@@ -666,7 +716,7 @@ module CancellableTaskTailCallTests =
                         largeStack
                         (fun () ->
                             let inner = chain depth -1 ignore (cancellableTask { return 222 })
-                            let mutable nested = -1
+                            let mutable nested = None
 
                             let marker =
                                 AsyncLocal<int>(fun change ->
@@ -674,9 +724,16 @@ module CancellableTaskTailCallTests =
                                         change.ThreadContextChanged
                                         && change.PreviousValue = 1
                                         && change.CurrentValue = 0
-                                        && nested = -1
+                                        && nested.IsNone
                                     then
-                                        nested <- resultOf (inner CancellationToken.None)
+                                        // An exception from this callback stops the process (ExecutionContext.OnValuesChanged).
+                                        nested <-
+                                            Some(
+                                                try
+                                                    Ok(resultOf (inner CancellationToken.None))
+                                                with e ->
+                                                    Error e
+                                            )
                                 )
 
                             let mark: CancellableTask<int> =
@@ -691,7 +748,7 @@ module CancellableTaskTailCallTests =
                             outer, nested
                         )
 
-                Expect.equal nested 222 "The chain that the callback starts"
+                Expect.equal nested (Some(Ok 222)) "The chain that the callback starts"
                 Expect.equal outer 111 "The chain that was handing over"
 
             testCase
@@ -725,6 +782,20 @@ module CancellableTaskTailCallTests =
         ]
 
 #if TEST_RUNTIME_ASYNC
+    [<MethodImpl(MethodImplOptions.NoInlining)>]
+    let private runAdapterChain (depth: int) =
+        let adapter = RuntimeTailCallable<int>()
+        adapter.Body <- fun _ -> Task.FromResult 49
+        let asFunction: CancellableTask<int> = unbox (box adapter)
+
+        resultOf (chain depth -1 ignore asFunction CancellationToken.None)
+        |> ignore
+
+        resultOf (chain 3 -1 ignore asFunction CancellationToken.None)
+        |> ignore
+
+        WeakReference(adapter)
+
     let private runtimeTests =
         testList "Runtime async" [
             testCase "A callable whose body is not from Run is awaited and does not take a handoff"
@@ -752,6 +823,23 @@ module CancellableTaskTailCallTests =
 
                 Expect.equal direct 112 "The adapter result"
                 Expect.equal throughChain 112 "The adapter result at the end of a chain"
+
+            testCase "The thread does not keep an adapter body alive after the chain"
+            <| fun () ->
+                let depth = beyondLimit ()
+
+                let alive =
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let adapter = runAdapterChain depth
+                            GC.Collect(2, GCCollectionMode.Forced, true, true)
+                            GC.WaitForPendingFinalizers()
+                            GC.Collect(2, GCCollectionMode.Forced, true, true)
+                            adapter.IsAlive
+                        )
+
+                Expect.isFalse alive "The adapter is collected while the thread is alive"
 
             testCase "A ReturnFromFinal outside Run does not change the next body on the thread"
             <| fun () ->
@@ -843,7 +931,12 @@ module CancellableTaskTailCallTests =
         testList "IcedTasks.CancellableTask tail calls" [
             stackTests
             exceptionTests
-            flowTests "Flow below the depth limit" (fun () -> 10)
+            flowTests
+                "Flow below the depth limit"
+                (fun () ->
+                    requireLimitBetween 11 Int32.MaxValue
+                    10
+                )
             flowTests "Flow above the depth limit" beyondLimit
             sourceTests
             reentrancyTests

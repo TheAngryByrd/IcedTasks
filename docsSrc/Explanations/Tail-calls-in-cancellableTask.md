@@ -82,13 +82,14 @@ The state-machine `cancellableTask`:
 5. At each hand-over, the loop captures the flow state of the step: its `ExecutionContext` (also when the step suppressed its flow), the flow suppression, and its `SynchronizationContext`. It applies this state before it starts the next step, so `AsyncLocal` values and the `SynchronizationContext` flow as in a normal call.
 6. The last step sets the result or the exception on the promise. A cancellation keeps the original `OperationCanceledException`.
 
-The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.0`) cannot give its task to another step, because the runtime owns that task. Its `Run` method reads the callee that `ReturnFromFinal` stores for the current thread. Below the depth limit, `Run` awaits the callee. At the limit, a driver loop runs the remaining steps. The driver awaits each step on the `SynchronizationContext` of the step that handed over, as a normal call does, and applies the flow state of each step before it starts the next step.
+The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.0`) cannot give its task to another step, because the runtime owns that task. Its `Run` method reads the callee that `ReturnFromFinal` stores for the current thread. Below the depth limit, `Run` awaits the callee. At the limit, a driver loop runs the remaining steps. Each next step starts on the thread where the step before it handed over, with the flow state of that step, as it would start inside that step. The driver does not capture a `SynchronizationContext`.
 
 ## Limits
 
 - A callee that the builder cannot recognize is awaited as before. Examples are a curried call such as `return! f n ct`, and a callee inside a wrapper such as `CancellableTask.map`. Write `return! f n` to make a tail call.
 - A `Task` or a `ValueTask` has already started when the builder gets it, so a `return!` of a `Task` awaits it.
 - The other builders, such as `cancellableValueTask`, `backgroundCancellableTask`, and `coldTask`, do not have tail calls.
+- Only the computation expression must call `ReturnFromFinal`. A direct call of `cancellableTask.ReturnFromFinal` outside the tail position of a computation expression is not supported. In the runtime-async builder, it can change the result of the next body that ends on that thread.
 - The `[<TailCall>]` attribute (warning FS3569) cannot check these builders. It reports a warning on each `return!` of an inline builder, also on a correct tail call.
 
 ## Cost
@@ -97,4 +98,4 @@ A single non-recursive `return!` of a `cancellableTask` costs about 1 to 2 ns mo
 
 The state machine data of the cancellable builders has three new fields. In the `net10.0` build, a start that suspends allocates about 16 B more in `cancellableTask` and `backgroundCancellableTask`, and about 24 B more in `cancellableValueTask`. These numbers come from one measurement of a start with one suspended `let!` on 2026-11-30.
 
-In the runtime-async `cancellableTask`, a call costs about 2 to 3 ns more, and `return!` and `let!` of a `cancellableTask` allocate nothing.
+In the runtime-async `cancellableTask`, a call costs about 2 to 5 ns more, and `return!` and `let!` of a `cancellableTask` allocate nothing. A chain that passes the depth limit allocates a driver, and one continuation for each step that suspends. A synchronous tail recursion of depth 100 took 3.5 µs, against 2.7 µs before. These numbers come from one measurement on 2026-11-30.

@@ -395,142 +395,118 @@ module CancellableTasks =
 #if NET10_0_OR_GREATER
 
 
-    /// Members that make a CancellableTask source and a tail return! work in cancellableTask.
-    [<AutoOpen>]
-    module CancellableTaskTailCallExtensions =
+    // Same module as the type, so the compiler adds these members to the type: callers need no extra open.
+    type CancellableTaskBuilder with
+        /// <summary>Continues a tail <c>return!</c> of a CancellableTask in place when the callee
+        /// comes from <c>cancellableTask</c>. Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
+        /// <remarks>F# 10 calls this member for a <c>return!</c> in a tail position.</remarks>
+        member inline this.ReturnFromFinal
+            (source: CancellableTaskSource<'T>)
+            : CancellableTaskBaseCode<'T, 'T, AsyncTaskMethodBuilder<'T>> =
+            CancellableTaskBaseCode<'T, 'T, AsyncTaskMethodBuilder<'T>>(fun sm ->
+                match box source.CancellableTask with
+                | :? TailCallableCancellableTask<'T> as callee when
+                    sm.Data.IsTailCall
+                    || sm.Data.TailDepth
+                       >= CancellableTaskTailCallDepth.Bind
+                    || not (CancellableTaskTailCallDepth.HasStackRoom())
+                    ->
+                    sm.Data.ThrowIfCancellationRequested()
 
-        type CancellableTaskBuilder with
-            /// <summary>Continues a tail <c>return!</c> of a CancellableTask in place when the callee
-            /// comes from <c>cancellableTask</c>. Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
-            /// <remarks>F# 10 calls this member for a <c>return!</c> in a tail position.</remarks>
-            member inline this.ReturnFromFinal
-                (source: CancellableTaskSource<'T>)
-                : CancellableTaskBaseCode<'T, 'T, AsyncTaskMethodBuilder<'T>> =
-                CancellableTaskBaseCode<'T, 'T, AsyncTaskMethodBuilder<'T>>(fun sm ->
-                    match box source.CancellableTask with
-                    | :? TailCallableCancellableTask<'T> as callee when
-                        sm.Data.IsTailCall
-                        || sm.Data.TailDepth
-                           >= CancellableTaskTailCallDepth.Bind
-                        || not (CancellableTaskTailCallDepth.HasStackRoom())
-                        ->
-                        sm.Data.ThrowIfCancellationRequested()
+                    if not sm.Data.IsTailCall then
+                        // The chain completes the task of this step, so the task must exist before the copy.
+                        sm.Data.MethodBuilder.Task
+                        |> ignore
 
-                        if not sm.Data.IsTailCall then
-                            // The chain completes the task of this step, so the task must exist before the copy.
-                            sm.Data.MethodBuilder.Task
-                            |> ignore
+                        sm.Data.TailCallPromise <- sm.Data.MethodBuilder
 
-                            sm.Data.TailCallPromise <- sm.Data.MethodBuilder
+                    CancellableTaskTailCall<'T>
+                        .Call(callee, sm.Data.CancellationToken, sm.Data.TailCallPromise)
 
-                        CancellableTaskTailCall<'T>
-                            .Call(callee, sm.Data.CancellationToken, sm.Data.TailCallPromise)
+                    false
+                | :? TailCallableCancellableTask<'T> as callee ->
+                    let depth =
+                        sm.Data.TailDepth
+                        + 1
 
-                        false
-                    | :? TailCallableCancellableTask<'T> as callee ->
-                        let depth =
-                            sm.Data.TailDepth
-                            + 1
+                    this
+                        .ReturnFrom(fun ct ->
+                            Awaitable.GetTaskAwaiter(callee.InvokeAtDepth(ct, depth))
+                        )
+                        .Invoke(&sm)
+                | _ ->
+                    this
+                        .ReturnFrom(fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct))
+                        .Invoke(&sm)
+            )
 
-                        this
-                            .ReturnFrom(fun ct ->
-                                Awaitable.GetTaskAwaiter(callee.InvokeAtDepth(ct, depth))
-                            )
-                            .Invoke(&sm)
-                    | _ ->
-                        this
-                            .ReturnFrom(fun ct ->
-                                Awaitable.GetTaskAwaiter(source.CancellableTask ct)
-                            )
-                            .Invoke(&sm)
-                )
+        /// <summary>Delegates to the input computation. F# 10 calls this member for a tail <c>return!</c>.</summary>
+        [<NoEagerConstraintApplication>]
+        member inline this.ReturnFromFinal
+            ([<InlineIfLambda>] getAwaiter: CancellationToken -> 'Awaiter)
+            =
+            this.ReturnFrom(getAwaiter)
 
-            /// <summary>Delegates to the input computation. F# 10 calls this member for a tail <c>return!</c>.</summary>
-            [<NoEagerConstraintApplication>]
-            member inline this.ReturnFromFinal
-                ([<InlineIfLambda>] getAwaiter: CancellationToken -> 'Awaiter)
-                =
-                this.ReturnFrom(getAwaiter)
+        /// <summary>Delegates to the input computation. F# 10 calls this member for a tail <c>return!</c>.</summary>
+        [<NoEagerConstraintApplication>]
+        member inline this.ReturnFromFinal(awaiter: 'Awaiter) = this.ReturnFrom(awaiter)
 
-            /// <summary>Delegates to the input computation. F# 10 calls this member for a tail <c>return!</c>.</summary>
-            [<NoEagerConstraintApplication>]
-            member inline this.ReturnFromFinal(awaiter: 'Awaiter) = this.ReturnFrom(awaiter)
+        /// <summary>Delegates to the input computation.</summary>
+        member inline this.ReturnFrom(source: CancellableTaskSource<'T>) =
+            this.ReturnFrom(fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct))
 
-            /// <summary>Delegates to the input computation.</summary>
-            member inline this.ReturnFrom(source: CancellableTaskSource<'T>) =
-                this.ReturnFrom(fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct))
+        /// <summary>Binds the result of a CancellableTask.</summary>
+        member inline this.Bind
+            (
+                source: CancellableTaskSource<'TResult1>,
+                continuation: 'TResult1 -> CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder>
+            ) : CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder> =
+            this.Bind((fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct)), continuation)
 
-            /// <summary>Binds the result of a CancellableTask.</summary>
-            member inline this.Bind
-                (
-                    source: CancellableTaskSource<'TResult1>,
-                    continuation:
-                        'TResult1 -> CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder>
-                ) : CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder> =
-                this.Bind(
-                    (fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct)),
-                    continuation
-                )
+        /// <summary>Maps the result of a CancellableTask.</summary>
+        member inline this.BindReturn
+            (
+                source: CancellableTaskSource<'TResult1>,
+                [<InlineIfLambda>] mapper: 'TResult1 -> 'TResult2
+            ) =
+            this.BindReturn((fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct)), mapper)
 
-            /// <summary>Maps the result of a CancellableTask.</summary>
-            member inline this.BindReturn
-                (
-                    source: CancellableTaskSource<'TResult1>,
-                    [<InlineIfLambda>] mapper: 'TResult1 -> 'TResult2
-                ) =
-                this.BindReturn(
-                    (fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct)),
-                    mapper
-                )
+        /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+        member inline this.MergeSources
+            (left: CancellableTaskSource<'T1>, right: CancellableTaskSource<'T2>)
+            =
+            this.MergeSources(
+                (fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)),
+                (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct))
+            )
 
-            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
-            member inline this.MergeSources
-                (left: CancellableTaskSource<'T1>, right: CancellableTaskSource<'T2>)
-                =
-                this.MergeSources(
-                    (fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)),
-                    (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct))
-                )
+        /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+        [<NoEagerConstraintApplication>]
+        member inline this.MergeSources
+            (
+                left: CancellableTaskSource<'T1>,
+                [<InlineIfLambda>] right: CancellationToken -> 'Awaiter2
+            ) =
+            this.MergeSources((fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)), right)
 
-            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
-            [<NoEagerConstraintApplication>]
-            member inline this.MergeSources
-                (
-                    left: CancellableTaskSource<'T1>,
-                    [<InlineIfLambda>] right: CancellationToken -> 'Awaiter2
-                ) =
-                this.MergeSources(
-                    (fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)),
-                    right
-                )
+        /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+        [<NoEagerConstraintApplication>]
+        member inline this.MergeSources
+            (
+                [<InlineIfLambda>] left: CancellationToken -> 'Awaiter1,
+                right: CancellableTaskSource<'T2>
+            ) =
+            this.MergeSources(left, (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct)))
 
-            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
-            [<NoEagerConstraintApplication>]
-            member inline this.MergeSources
-                (
-                    [<InlineIfLambda>] left: CancellationToken -> 'Awaiter1,
-                    right: CancellableTaskSource<'T2>
-                ) =
-                this.MergeSources(
-                    left,
-                    (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct))
-                )
+        /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+        [<NoEagerConstraintApplication>]
+        member inline this.MergeSources(left: CancellableTaskSource<'T1>, right: 'Awaiter2) =
+            this.MergeSources((fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)), right)
 
-            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
-            [<NoEagerConstraintApplication>]
-            member inline this.MergeSources(left: CancellableTaskSource<'T1>, right: 'Awaiter2) =
-                this.MergeSources(
-                    (fun ct -> Awaitable.GetTaskAwaiter(left.CancellableTask ct)),
-                    right
-                )
-
-            /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
-            [<NoEagerConstraintApplication>]
-            member inline this.MergeSources(left: 'Awaiter1, right: CancellableTaskSource<'T2>) =
-                this.MergeSources(
-                    left,
-                    (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct))
-                )
+        /// <summary>Combines a CancellableTask source with another source for <c>and!</c>.</summary>
+        [<NoEagerConstraintApplication>]
+        member inline this.MergeSources(left: 'Awaiter1, right: CancellableTaskSource<'T2>) =
+            this.MergeSources(left, (fun ct -> Awaitable.GetTaskAwaiter(right.CancellableTask ct)))
 #endif
 
 

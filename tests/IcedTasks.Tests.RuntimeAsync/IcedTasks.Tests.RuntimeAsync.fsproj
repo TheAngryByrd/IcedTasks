@@ -19,6 +19,7 @@
     <Compile Include="../IcedTasks.Tests/CancellableTaskTailCallTests.fs" />
     <Compile Include="../IcedTasks.Tests/CancellableValueTaskTests.fs" />
     <Compile Include="RuntimeTaskTests.fs" />
+    <Compile Include="QualifiedBuilderTests.fs" />
     <Compile Include="../IcedTasks.Tests/Main.fs" />
   </ItemGroup>
 </Project>

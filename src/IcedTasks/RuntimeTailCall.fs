@@ -70,38 +70,85 @@ type RuntimeTailCallState private () =
         | state -> state
 
 /// <summary>Runs the steps of a tail-call chain in a loop, so that stack and heap stay constant.</summary>
-[<AbstractClass; Sealed>]
-type RuntimeTailCallDriver<'T> private () =
+/// <remarks>Each next step starts on the thread where the step before it handed over, with the flow state of that step,
+/// as it would start inside that step. The driver does not capture a <c>SynchronizationContext</c>.</remarks>
+[<Sealed>]
+type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
+    let handoff = RuntimeTailCallHandoff<'T>()
+    let mutable promise = AsyncTaskMethodBuilder<'T>.Create()
+
+    /// Gives the next step, or completes the promise and gives ValueNone.
+    member private this.Finish(step: Task<'T>) : RuntimeTailCallable<'T> voption =
+        match
+            (try
+                Ok(step.GetAwaiter().GetResult())
+             with e ->
+                 Error e)
+        with
+        | Error e ->
+            promise.SetException e
+            ValueNone
+        | Ok result ->
+            match handoff.Next with
+            | null ->
+                promise.SetResult result
+                ValueNone
+            | next ->
+                handoff.Flow.Apply()
+                ValueSome(next :?> RuntimeTailCallable<'T>)
+
+    member private this.Run(first: RuntimeTailCallable<'T>) =
+        let entry = TailCallFlow.Capture()
+        let mutable current = ValueSome first
+
+        while current.IsSome do
+            let callable = current.Value
+            handoff.Next <- null
+            handoff.Flow <- Unchecked.defaultof<TailCallFlow>
+            let state = RuntimeTailCallState.Current
+            state.Owner <- box callable
+            state.Depth <- 0
+            state.Handoff <- box handoff
+
+            let step =
+                try
+                    callable.Body cancellationToken
+                with e ->
+                    Task.FromException<'T> e
+
+            // A body that is not from Run does not clear the state at its start.
+            state.Owner <- null
+            state.Handoff <- null
+
+            if step.IsCompleted then
+                current <- this.Finish step
+            else
+                current <- ValueNone
+
+                step.ContinueWith(
+                    (fun (completed: Task<'T>) ->
+                        match this.Finish completed with
+                        | ValueNone -> ()
+                        | ValueSome next -> this.Run next
+                    ),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                )
+                |> ignore
+
+        entry.Apply()
 
     /// <summary>Runs <paramref name="first"/> and each step that it hands over, and returns the result of the last step.</summary>
     static member Drive
         (first: RuntimeTailCallable<'T>, cancellationToken: CancellationToken)
         : Task<'T> =
-        task {
-            let handoff = RuntimeTailCallHandoff<'T>()
-            let mutable current = first
-            let mutable result = Unchecked.defaultof<'T>
-            let mutable running = true
+        let driver = RuntimeTailCallDriver<'T>(cancellationToken)
+        let task = driver.Task
+        driver.Run first
+        task
 
-            while running do
-                handoff.Next <- null
-                handoff.Flow <- Unchecked.defaultof<TailCallFlow>
-                let state = RuntimeTailCallState.Current
-                state.Owner <- box current
-                state.Depth <- 0
-                state.Handoff <- box handoff
-                let! stepResult = current.Body cancellationToken
-
-                match handoff.Next with
-                | null ->
-                    result <- stepResult
-                    running <- false
-                | next ->
-                    handoff.Flow.Apply()
-                    current <- next :?> RuntimeTailCallable<'T>
-
-            return result
-        }
+    member private _.Task = promise.Task
 
 /// <summary>A CancellableTask as a source of the runtime-async <c>cancellableTask</c>.</summary>
 /// <remarks>The source keeps the CancellableTask object, so that a tail <c>return!</c> can find out if it is a
