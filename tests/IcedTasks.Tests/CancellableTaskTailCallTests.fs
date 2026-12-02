@@ -2,6 +2,7 @@ namespace IcedTasks.Tests
 
 open System
 open System.Collections.Concurrent
+open System.Collections.Generic
 open System.Diagnostics
 open System.Runtime.CompilerServices
 open System.Threading
@@ -423,6 +424,102 @@ module CancellableTaskTailCallTests =
         ]
 
     /// The same flow checks below the depth limit (await) and above it (hand-over).
+    /// An asynchronous sequence with no elements. Its first MoveNextAsync completes when gate completes.
+    let private emptyAfter (gate: Task) =
+        { new IAsyncEnumerable<int> with
+            member _.GetAsyncEnumerator _ =
+                { new IAsyncEnumerator<int> with
+                    member _.Current = 0
+
+                    member _.MoveNextAsync() =
+                        ValueTask<bool>(
+                            gate.ContinueWith(
+                                (fun (_: Task) -> false),
+                                TaskContinuationOptions.ExecuteSynchronously
+                            )
+                        )
+                  interface IAsyncDisposable with
+                      member _.DisposeAsync() = ValueTask.CompletedTask
+                }
+        }
+
+    /// Steps that call suspend, await gate in one form, call resumed, and then tail-call the callee.
+    let private inlineResumeSteps
+        : (string *
+          ((unit -> unit)
+                  -> Task<int>
+                  -> (unit -> unit)
+                  -> CancellableTask<int>
+                  -> CancellableTask<int>)) list = [
+        "A configured task",
+        fun suspend gate resumed callee ->
+            cancellableTask {
+                suspend ()
+                let! _ = gate.ConfigureAwait(false)
+                resumed ()
+                return! callee
+            }
+        "A Task<'T>",
+        fun suspend gate resumed callee ->
+            cancellableTask {
+                suspend ()
+                let! _ = gate
+                resumed ()
+                return! callee
+            }
+        "A Task",
+        fun suspend gate resumed callee ->
+            cancellableTask {
+                suspend ()
+                do! (gate :> Task)
+                resumed ()
+                return! callee
+            }
+        "A ValueTask<'T>",
+        fun suspend gate resumed callee ->
+            cancellableTask {
+                suspend ()
+                let! _ = ValueTask<int>(gate)
+                resumed ()
+                return! callee
+            }
+        "A ValueTask",
+        fun suspend gate resumed callee ->
+            cancellableTask {
+                suspend ()
+                do! ValueTask(gate :> Task)
+                resumed ()
+                return! callee
+            }
+        "The DisposeAsync of a use",
+        fun suspend gate resumed callee ->
+            cancellableTask {
+                suspend ()
+
+                if not gate.IsCompleted then
+                    use _ =
+                        { new IAsyncDisposable with
+                            member _.DisposeAsync() = ValueTask(gate :> Task)
+                        }
+
+                    ()
+
+                resumed ()
+                return! callee
+            }
+        "The MoveNextAsync of a for",
+        fun suspend gate resumed callee ->
+            cancellableTask {
+                suspend ()
+
+                for _ in emptyAfter gate do
+                    ()
+
+                resumed ()
+                return! callee
+            }
+    ]
+
     let private flowTests (name: string) (depth: unit -> int) =
         testList name [
             testCase "A cancelled token stops the tail call before the callee runs"
@@ -993,73 +1090,73 @@ module CancellableTaskTailCallTests =
             testCase
                 "A step that resumes inline before its call returns starts its callee before the code that resumed it returns"
             <| fun () ->
-                let n = depth ()
-                let gate = TaskCompletionSource<int>()
-                let armed = ref true
-                let released = ref None
-                let resumedThread = ref None
-                let entered = ref false
+                for case, makeStep in inlineResumeSteps do
+                    let n = depth ()
+                    let gate = TaskCompletionSource<int>()
+                    let armed = ref true
+                    let released = ref None
+                    let resumedThread = ref None
+                    let entered = ref false
 
-                let callee: CancellableTask<int> =
-                    cancellableTask {
-                        entered.Value <- true
-                        return 42
-                    }
+                    let callee: CancellableTask<int> =
+                        cancellableTask {
+                            entered.Value <- true
+                            return 42
+                        }
 
-                let caller, task =
-                    onThread
-                        largeStack
-                        (fun () ->
-                            let caller = Thread.CurrentThread.ManagedThreadId
+                    let caller, task =
+                        onThread
+                            largeStack
+                            (fun () ->
+                                let caller = Thread.CurrentThread.ManagedThreadId
 
-                            // After the step suspends, the caller thread resumes it inline on the same scheduler.
-                            let marker =
-                                AsyncLocal<int>(fun change ->
-                                    if
-                                        armed.Value
-                                        && Thread.CurrentThread.ManagedThreadId = caller
-                                        && change.ThreadContextChanged
-                                        && change.PreviousValue = 1
-                                        && change.CurrentValue = 0
-                                    then
-                                        armed.Value <- false
+                                // After the step suspends, the caller thread resumes it inline on the same scheduler.
+                                let marker =
+                                    AsyncLocal<int>(fun change ->
+                                        if
+                                            armed.Value
+                                            && Thread.CurrentThread.ManagedThreadId = caller
+                                            && change.ThreadContextChanged
+                                            && change.PreviousValue = 1
+                                            && change.CurrentValue = 0
+                                        then
+                                            armed.Value <- false
 
-                                        // An exception from this callback stops the process (ExecutionContext.OnValuesChanged).
-                                        released.Value <-
-                                            Some(
-                                                try
-                                                    gate.SetResult 1
-                                                    Ok entered.Value
-                                                with e ->
-                                                    Error e
-                                            )
-                                )
+                                            // An exception from this callback stops the process (ExecutionContext.OnValuesChanged).
+                                            released.Value <-
+                                                Some(
+                                                    try
+                                                        gate.SetResult 1
+                                                        Ok entered.Value
+                                                    with e ->
+                                                        Error e
+                                                )
+                                    )
 
-                            let step: CancellableTask<int> =
-                                cancellableTask {
-                                    marker.Value <- 1
-                                    let! _ = gate.Task.ConfigureAwait(false)
+                                let step =
+                                    makeStep
+                                        (fun () -> marker.Value <- 1)
+                                        gate.Task
+                                        (fun () ->
+                                            resumedThread.Value <-
+                                                Some Thread.CurrentThread.ManagedThreadId
+                                        )
+                                        callee
 
-                                    resumedThread.Value <-
-                                        Some Thread.CurrentThread.ManagedThreadId
+                                caller, chain n -1 ignore step CancellationToken.None
+                            )
 
-                                    return! callee
-                                }
+                    Expect.equal
+                        released.Value
+                        (Some(Ok true))
+                        $"{case}: the callee starts before the code that resumed the step returns"
 
-                            caller, chain n -1 ignore step CancellationToken.None
-                        )
+                    Expect.equal
+                        resumedThread.Value
+                        (Some caller)
+                        $"{case}: the step resumes inline on the thread of the chain"
 
-                Expect.equal
-                    released.Value
-                    (Some(Ok true))
-                    "The callee starts before the code that resumed the step returns"
-
-                Expect.equal
-                    resumedThread.Value
-                    (Some caller)
-                    "The step resumes inline on the thread of the chain"
-
-                Expect.equal (resultOf task) 42 "The result of the callee"
+                    Expect.equal (resultOf task) 42 $"{case}: the result of the callee"
 
             testCase "A try/with around a tail chain catches the exception of the last step"
             <| fun () ->
