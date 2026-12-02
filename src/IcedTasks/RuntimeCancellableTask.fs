@@ -222,7 +222,7 @@ module RuntimeCancellableTaskBase =
                     (sequence.GetAsyncEnumerator ct,
                      fun enumerator ct ->
                          while (ct.ThrowIfCancellationRequested()
-                                RuntimeCancellableAwait.awaitValueTask(enumerator.MoveNextAsync())) do
+                                RuntimeCancellableAwait.awaitValueTask (enumerator.MoveNextAsync())) do
                              ct.ThrowIfCancellationRequested()
                              body enumerator.Current ct)
                     ct
@@ -613,7 +613,7 @@ module RuntimeCancellableTasks =
 
                                         RuntimeCancellableAwait.awaitTask next
                                     else
-                                        RuntimeCancellableAwait.awaitTask(
+                                        RuntimeCancellableAwait.awaitTask (
                                             RuntimeTailCallDriver<'T>.Drive(callee, ct)
                                         )
                                 | driver ->
@@ -663,7 +663,8 @@ module RuntimeCancellableTasks =
                 | :? RuntimeTailCallable<'T> as callee ->
                     RuntimeTailCallState.Current.Next <- box callee
                     Unchecked.defaultof<'T>
-                | _ -> RuntimeCancellableAwait.awaitAwaiter ((source.CancellableTask ct).GetAwaiter())
+                | _ ->
+                    RuntimeCancellableAwait.awaitAwaiter ((source.CancellableTask ct).GetAwaiter())
 
         /// <summary>Delegates to <c>ReturnFrom</c>.</summary>
         [<NoDynamicInvocation>]

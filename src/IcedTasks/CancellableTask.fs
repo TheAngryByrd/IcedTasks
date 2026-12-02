@@ -428,7 +428,8 @@ module CancellableTasks =
                             callee,
                             sm.Data.CancellationToken,
                             sm.Data.TailCallPromise,
-                            sm.ResumptionPoint <> 0
+                            sm.ResumptionPoint
+                            <> 0
                         )
 
                     false
