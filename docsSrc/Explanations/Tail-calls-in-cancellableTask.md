@@ -24,7 +24,7 @@ Without tail calls, each `return!` awaits the next call. Each level then stays a
 - If the calls complete synchronously, each level adds frames to the stack. A deep loop can cause a `StackOverflowException`, and the process stops.
 - If the calls wait, each level keeps a task on the heap until the loop ends.
 
-In the `net10.0` and later builds of IcedTasks, `cancellableTask` makes a tail `return!` of another `cancellableTask` a tail call. The stack and the heap of a tail loop then stay the same size at any depth.
+In the `net10.0` and later builds of IcedTasks, `cancellableTask` makes a tail `return!` of another `cancellableTask` a tail call. The stack and the heap of a tail loop then stay the same size at any depth, with the exceptions in [Limits](#limits).
 
 ## Requirements
 
@@ -78,14 +78,14 @@ The state-machine `cancellableTask`:
 1. `Source` keeps the callee in the struct `CancellableTaskSource<'T>`, so that `ReturnFromFinal` can find out if the callee is a `cancellableTask`.
 2. At the hand-over, the first step makes its task and copies its method builder. This copy is the promise of the chain.
 3. The step starts the callee with the promise. The callee completes the promise, not its own task.
-4. A loop on each thread starts the next step. A step that did not suspend makes its tail call inside the call of that loop. It records the callee and returns, and the loop starts the callee when the call returns. A step that suspended starts a new loop at its tail call, so its callee starts on the thread and the `TaskScheduler` where the step resumed.
+4. A loop on each thread starts the next step. A step that did not suspend makes its tail call inside the call of that loop. It records the callee and returns, and the loop starts the callee when the call returns. A step that suspended starts a new loop at its tail call, so its callee starts on the thread and the `TaskScheduler` where the step resumed. When the stack is low, a step that resumed inside the call of the loop records the callee and returns, as a step that did not suspend.
 5. At each hand-over, the loop captures the flow state of the step: its `ExecutionContext` (also when the step suppressed its flow), the flow suppression, and its `SynchronizationContext`. It applies this state before it starts the next step, so `AsyncLocal` values and the `SynchronizationContext` flow as in a normal call.
 6. The last step sets the result or the exception on the promise. A cancellation keeps the original `OperationCanceledException`.
 
 The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.0`) cannot give its task to another step, because the runtime owns that task. Its `Run` method reads the callee that `ReturnFromFinal` stores for the current thread. Below the depth limit, `Run` awaits the callee. At the limit, a driver loop runs the remaining steps:
 
 1. A step that did not suspend makes its tail call inside its `Body` call from the loop. It gives the callee back to the loop. The loop applies the flow state of the step and starts the callee when the call returns.
-2. A step that suspended runs the loop itself at its tail call, inside the step. The callee then starts on the thread, the `SynchronizationContext`, and the `TaskScheduler` where the step resumed, as in a direct call. Each `let!`, `do!`, `and!`, `return!`, `use`, and `for` of the builder records a suspension on the thread before it waits.
+2. A step that suspended runs the loop itself at its tail call, inside the step. The callee then starts on the thread, the `SynchronizationContext`, and the `TaskScheduler` where the step resumed, as in a direct call. Each `let!`, `do!`, `and!`, `return!`, `use`, and `for` of the builder records a suspension on the thread before it waits. A suspension inside a `cancellableTask` that the step starts does not count, because the start restores the record when it returns. When the stack is low, a step that resumed inside its `Body` call gives the callee back to the loop, as in item 1.
 3. The loop that started the last step sets the result or the exception on the task of the chain.
 
 ## Limits
@@ -93,6 +93,8 @@ The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.
 - A callee that the builder cannot recognize is awaited as before. Examples are a curried call such as `return! f n ct`, and a callee inside a wrapper such as `CancellableTask.map`. Write `return! f n` to make a tail call.
 - A `Task` or a `ValueTask` has already started when the builder gets it, so a `return!` of a `Task` awaits it.
 - The runtime-async builder records a suspension only at its own `let!`, `do!`, `and!`, `return!`, `use`, and `for`. An inline function that calls `AsyncHelpers.Await` in the body is not seen. If that await resumes inline inside the call of the loop, the callee starts after the code that resumed the step returns.
+- A step that resumes inline inside the code that made it suspend, for example at an awaiter that calls the continuation in `UnsafeOnCompleted`, starts one nested loop. A tail loop of such steps uses more stack at each step, until the stack is low. After that, each step gives its callee back to the loop, and the stack stops growing. Its callee then starts after the code that resumed the step returns.
+- In the runtime-async builder, a step that starts a `backgroundCancellableTask` or a `cancellableValueTask` that suspends, and does not await it, also starts one nested loop, with the same stack use.
 - The other builders, such as `cancellableValueTask`, `backgroundCancellableTask`, and `coldTask`, do not have tail calls.
 - Only the computation expression must call `ReturnFromFinal`. A direct call of `cancellableTask.ReturnFromFinal` outside the tail position of a computation expression is not supported. In the runtime-async builder, it can change the result of the next body that ends on that thread.
 - The `[<TailCall>]` attribute (warning FS3569) cannot check these builders. It reports a warning on each `return!` of an inline builder, also on a correct tail call.

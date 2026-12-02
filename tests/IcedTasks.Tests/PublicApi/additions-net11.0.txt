@@ -30,6 +30,7 @@ field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::HandbackFlow: IcedTas
 field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::Next: System.Object
 field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::Owner: System.Object
 field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::Step: System.Int64
+field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::Suspended: System.Boolean
 field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1::Body: Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>
 method IcedTasks.CancellableTaskSource::static ToAwaiter<T:0:>(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>) : Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Runtime.CompilerServices.TaskAwaiter<T>> []
 method IcedTasks.CancellableTaskSource`1::ToString() : System.String []
