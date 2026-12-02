@@ -151,8 +151,8 @@ type CancellableTaskTailCall<'T> private () =
 
     /// <summary>Continues the chain that owns <paramref name="promise"/> with <paramref name="callee"/>.</summary>
     /// <remarks>Call this as the last action of a step. If the step did not suspend, and this thread already runs the loop
-    /// for the chain on the current <see cref="T:System.Threading.Tasks.TaskScheduler"/>, the loop starts the callee after
-    /// the current step returns. Otherwise, this call starts the callee and runs the rest of the chain.</remarks>
+    /// for the chain, the loop starts the callee after the current step returns. Otherwise, this call starts the callee
+    /// and runs the rest of the chain.</remarks>
     /// <param name="callee">The tail call of the step.</param>
     /// <param name="ct">The token of the chain.</param>
     /// <param name="promise">The method builder of the chain.</param>

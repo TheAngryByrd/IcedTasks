@@ -52,6 +52,7 @@ type RuntimeTailCallState private () =
     val mutable Next: obj | null
 
     /// <summary>The driver whose loop is in a <c>Body</c> call on this thread, or null.</summary>
+    /// <remarks>An await that suspends sets it to null, until the <c>Body</c> call returns.</remarks>
     [<DefaultValue>]
     val mutable Calling: obj | null
 
@@ -113,9 +114,9 @@ type RuntimeTailCallState private () =
             state.Step <- 0L
 
 /// <summary>Runs the steps of a tail-call chain in a loop, so that stack and heap stay constant.</summary>
-/// <remarks>A step that makes its tail call inside its <c>Body</c> call from the loop, on the scheduler of the loop,
-/// gives the next step back to the loop. A step that makes its tail call in any other place, after it resumes, runs the loop
-/// itself, on the thread and the scheduler where it resumed, as if it called the next step itself.
+/// <remarks>A step that makes its tail call inside its <c>Body</c> call from the loop, with no suspension before it,
+/// gives the next step back to the loop. A step that suspended runs the loop itself when it makes its tail call,
+/// on the thread and the scheduler where it resumed, as if it called the next step itself.
 /// Only the loop that started the last step completes the task of the chain.</remarks>
 [<Sealed>]
 type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
@@ -195,7 +196,7 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
         entry.Apply()
 
     /// <summary>Continues the chain with <paramref name="next"/>, the tail call of step <paramref name="step"/>.</summary>
-    /// <remarks>When the current thread is in the <c>Body</c> call of this step from the loop, on the scheduler of the loop,
+    /// <remarks>When the current thread is in the <c>Body</c> call of this step from the loop, and the step did not suspend,
     /// the loop runs <paramref name="next"/> after that call returns. Otherwise, this call runs <paramref name="next"/>
     /// and the rest of the chain on the current thread.</remarks>
     member this.HandOver(next: RuntimeTailCallable<'T>, step: int64) =
