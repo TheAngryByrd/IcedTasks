@@ -109,9 +109,10 @@ type RuntimeTailCallState private () =
             state.Step <- 0L
 
 /// <summary>Runs the steps of a tail-call chain in a loop, so that stack and heap stay constant.</summary>
-/// <remarks>A step that makes its tail call before it suspends gives the next step back to the loop that called it.
-/// A step that makes its tail call after it resumes runs the loop itself, on the thread and the scheduler where it resumed,
-/// as if it called the next step itself. Only the loop that started the last step completes the task of the chain.</remarks>
+/// <remarks>A step that makes its tail call inside its <c>Body</c> call from the loop, on the scheduler of the loop,
+/// gives the next step back to the loop. A step that makes its tail call in any other place, after it resumes, runs the loop
+/// itself, on the thread and the scheduler where it resumed, as if it called the next step itself.
+/// Only the loop that started the last step completes the task of the chain.</remarks>
 [<Sealed>]
 type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
     let mutable promise = AsyncTaskMethodBuilder<'T>.Create()
@@ -193,8 +194,9 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
         entry.Apply()
 
     /// <summary>Continues the chain with <paramref name="next"/>, the tail call of step <paramref name="step"/>.</summary>
-    /// <remarks>Before the step suspends, the loop that called the step runs <paramref name="next"/>.
-    /// After the step resumes, this call runs <paramref name="next"/> and the rest of the chain on the current thread.</remarks>
+    /// <remarks>When the current thread is in the <c>Body</c> call of this step from the loop, on the scheduler of the loop,
+    /// the loop runs <paramref name="next"/> after that call returns. Otherwise, this call runs <paramref name="next"/>
+    /// and the rest of the chain on the current thread.</remarks>
     member this.HandOver(next: RuntimeTailCallable<'T>, step: int64) =
         let state = RuntimeTailCallState.Current
 

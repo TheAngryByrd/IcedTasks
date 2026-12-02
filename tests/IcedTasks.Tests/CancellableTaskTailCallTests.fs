@@ -877,84 +877,109 @@ module CancellableTaskTailCallTests =
             testCase
                 "A step that resumes inline on another TaskScheduler before its call returns starts its callee there"
             <| fun () ->
-                let n = depth ()
-                let pair = ConcurrentExclusiveSchedulerPair()
-                let gate = TaskCompletionSource<int>()
-                let armed = ref true
-                let released = ref None
-                let resumed = ref None
-                let entered = ref None
+                for bindInnerChain in
+                    [
+                        false
+                        true
+                    ] do
+                    // A synchronous chain past the limit runs an inner loop on the scheduler where the step resumed.
+                    let case =
+                        if bindInnerChain then
+                            "With a synchronous chain past the limit before the tail call"
+                        else
+                            "Without an inner chain"
 
-                let callee: CancellableTask<int> =
-                    cancellableTask {
-                        entered.Value <- Some TaskScheduler.Current
-                        return 42
-                    }
+                    let n = depth ()
+                    let pair = ConcurrentExclusiveSchedulerPair()
+                    let gate = TaskCompletionSource<int>()
+                    let armed = ref true
+                    let released = ref None
+                    let resumed = ref None
+                    let entered = ref None
 
-                let run () =
-                    let caller = Thread.CurrentThread.ManagedThreadId
-
-                    // After the step suspends, the caller thread resumes it inline in a task on the default scheduler.
-                    let marker =
-                        AsyncLocal<int>(fun change ->
-                            if
-                                armed.Value
-                                && Thread.CurrentThread.ManagedThreadId = caller
-                                && change.ThreadContextChanged
-                                && change.PreviousValue = 1
-                                && change.CurrentValue = 0
-                            then
-                                armed.Value <- false
-
-                                // An exception from this callback stops the process (ExecutionContext.OnValuesChanged).
-                                released.Value <-
-                                    Some(
-                                        try
-                                            let release = new Task(fun () -> gate.SetResult 1)
-                                            release.RunSynchronously TaskScheduler.Default
-                                            Ok entered.Value.IsSome
-                                        with e ->
-                                            Error e
-                                    )
-                        )
-
-                    let step: CancellableTask<int> =
+                    let callee: CancellableTask<int> =
                         cancellableTask {
-                            marker.Value <- 1
-                            let! _ = gate.Task.ConfigureAwait(false)
-                            resumed.Value <- Some TaskScheduler.Current
-                            return! callee
+                            entered.Value <- Some TaskScheduler.Current
+                            return 42
                         }
 
-                    chain n -1 ignore step CancellationToken.None
+                    let run () =
+                        let caller = Thread.CurrentThread.ManagedThreadId
 
-                let started =
-                    Task.Factory.StartNew(
-                        run,
-                        CancellationToken.None,
-                        TaskCreationOptions.None,
-                        pair.ExclusiveScheduler
-                    )
+                        // After the step suspends, the caller thread resumes it inline in a task on the default scheduler.
+                        let marker =
+                            AsyncLocal<int>(fun change ->
+                                if
+                                    armed.Value
+                                    && Thread.CurrentThread.ManagedThreadId = caller
+                                    && change.ThreadContextChanged
+                                    && change.PreviousValue = 1
+                                    && change.CurrentValue = 0
+                                then
+                                    armed.Value <- false
 
-                let result = resultOf (resultOf started)
-                pair.Complete()
+                                    // An exception from this callback stops the process (ExecutionContext.OnValuesChanged).
+                                    released.Value <-
+                                        Some(
+                                            try
+                                                let release = new Task(fun () -> gate.SetResult 1)
+                                                release.RunSynchronously TaskScheduler.Default
+                                                Ok entered.Value.IsSome
+                                            with e ->
+                                                Error e
+                                        )
+                            )
 
-                Expect.equal
-                    released.Value
-                    (Some(Ok true))
-                    "The callee starts before the release of the step returns"
+                        let step: CancellableTask<int> =
+                            cancellableTask {
+                                marker.Value <- 1
+                                let! _ = gate.Task.ConfigureAwait(false)
+                                resumed.Value <- Some TaskScheduler.Current
 
-                Expect.equal result 42 "The result of the callee"
+                                // The inner chain has the result type of the outer chain, so that both use the same loop state.
+                                if bindInnerChain then
+                                    let! _ =
+                                        chain
+                                            (CancellableTaskTailCallDepth.Bind
+                                             + 20)
+                                            -1
+                                            ignore
+                                            (cancellableTask { return 1 })
 
-                Expect.equal
-                    resumed.Value
-                    (Some TaskScheduler.Default)
-                    "The step resumes on the default scheduler"
+                                    ()
 
-                Expect.equal
-                    entered.Value
-                    (Some TaskScheduler.Default)
-                    "The callee starts on the scheduler where the step resumed"
+                                return! callee
+                            }
+
+                        chain n -1 ignore step CancellationToken.None
+
+                    let started =
+                        Task.Factory.StartNew(
+                            run,
+                            CancellationToken.None,
+                            TaskCreationOptions.None,
+                            pair.ExclusiveScheduler
+                        )
+
+                    let result = resultOf (resultOf started)
+                    pair.Complete()
+
+                    Expect.equal
+                        released.Value
+                        (Some(Ok true))
+                        $"{case}: the callee starts before the release of the step returns"
+
+                    Expect.equal result 42 $"{case}: the result of the callee"
+
+                    Expect.equal
+                        resumed.Value
+                        (Some TaskScheduler.Default)
+                        $"{case}: the step resumes on the default scheduler"
+
+                    Expect.equal
+                        entered.Value
+                        (Some TaskScheduler.Default)
+                        $"{case}: the callee starts on the scheduler where the step resumed"
 
             testCase "A try/with around a tail chain catches the exception of the last step"
             <| fun () ->
