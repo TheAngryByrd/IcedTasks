@@ -147,13 +147,6 @@ type CancellableTaskTailCall<'T> private () =
 #endif
 
     [<ThreadStatic; DefaultValue>]
-#if NULLABLE
-    static val mutable private drivingScheduler: TaskScheduler | null
-#else
-    static val mutable private drivingScheduler: TaskScheduler
-#endif
-
-    [<ThreadStatic; DefaultValue>]
     static val mutable private pending: PendingTailCall
 
     /// <summary>Continues the chain that owns <paramref name="promise"/> with <paramref name="callee"/>.</summary>
@@ -178,10 +171,6 @@ type CancellableTaskTailCall<'T> private () =
         if
             not resumed
             && Object.ReferenceEquals(CancellableTaskTailCall<'T>.driving, chain)
-            && Object.ReferenceEquals(
-                CancellableTaskTailCall<'T>.drivingScheduler,
-                TaskScheduler.Current
-            )
         then
             CancellableTaskTailCall<'T>.pending <- {
                 Callee = box callee
@@ -190,13 +179,11 @@ type CancellableTaskTailCall<'T> private () =
             }
         else
             let previousDriving = CancellableTaskTailCall<'T>.driving
-            let previousScheduler = CancellableTaskTailCall<'T>.drivingScheduler
             // Code that runs between a step's return and the next turn of the loop, such as an AsyncLocal change
             // callback, can start another chain on this thread.
             let previousPending = CancellableTaskTailCall<'T>.pending
             let entry = TailCallFlow.Capture()
             CancellableTaskTailCall<'T>.driving <- chain
-            CancellableTaskTailCall<'T>.drivingScheduler <- TaskScheduler.Current
             CancellableTaskTailCall<'T>.pending <- Unchecked.defaultof<PendingTailCall>
 
             try
@@ -216,7 +203,6 @@ type CancellableTaskTailCall<'T> private () =
                             .StartTailCall(step.Token, promise)
             finally
                 CancellableTaskTailCall<'T>.driving <- previousDriving
-                CancellableTaskTailCall<'T>.drivingScheduler <- previousScheduler
                 CancellableTaskTailCall<'T>.pending <- previousPending
                 entry.Apply()
 

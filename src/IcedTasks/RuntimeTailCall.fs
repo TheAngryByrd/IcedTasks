@@ -59,10 +59,6 @@ type RuntimeTailCallState private () =
     [<DefaultValue>]
     val mutable CallingStep: int64
 
-    /// <summary>The <see cref="T:System.Threading.Tasks.TaskScheduler"/> of the loop of <c>Calling</c>.</summary>
-    [<DefaultValue>]
-    val mutable CallingScheduler: TaskScheduler | null
-
     /// <summary>The <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1"/> that step <c>CallingStep</c>
     /// gives back to the loop of <c>Calling</c> before the <c>Body</c> call returns, or null.</summary>
     [<DefaultValue>]
@@ -156,12 +152,10 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
             // An AsyncLocal change callback can start another chain, or resume an older step, on this thread inside the Body call.
             let calling = state.Calling
             let callingStep = state.CallingStep
-            let callingScheduler = state.CallingScheduler
             let handback = state.Handback
             let handbackFlow = state.HandbackFlow
             state.Calling <- box this
             state.CallingStep <- number
-            state.CallingScheduler <- TaskScheduler.Current
             state.Handback <- null
             let mutable next = null
             let mutable flow = Unchecked.defaultof<TailCallFlow>
@@ -177,7 +171,6 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
                     flow <- state.HandbackFlow
                     state.Calling <- calling
                     state.CallingStep <- callingStep
-                    state.CallingScheduler <- callingScheduler
                     state.Handback <- handback
                     state.HandbackFlow <- handbackFlow
 
@@ -208,11 +201,9 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
     member this.HandOver(next: RuntimeTailCallable<'T>, step: int64) =
         let state = RuntimeTailCallState.Current
 
-        // A step that resumes inline inside its own Body call is on the thread of the loop, but can be on another scheduler.
         if
             Object.ReferenceEquals(state.Calling, this)
             && state.CallingStep = step
-            && Object.ReferenceEquals(state.CallingScheduler, TaskScheduler.Current)
         then
             state.Handback <- box next
             state.HandbackFlow <- TailCallFlow.Capture()
