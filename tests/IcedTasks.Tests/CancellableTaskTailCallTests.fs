@@ -450,75 +450,92 @@ module CancellableTaskTailCallTests =
                   -> Task<int>
                   -> (unit -> unit)
                   -> CancellableTask<int>
-                  -> CancellableTask<int>)) list = [
-        "A configured task",
-        fun suspend gate resumed callee ->
-            cancellableTask {
-                suspend ()
-                let! _ = gate.ConfigureAwait(false)
-                resumed ()
-                return! callee
-            }
-        "A Task<'T>",
-        fun suspend gate resumed callee ->
-            cancellableTask {
-                suspend ()
-                let! _ = gate
-                resumed ()
-                return! callee
-            }
-        "A Task",
-        fun suspend gate resumed callee ->
-            cancellableTask {
-                suspend ()
-                do! (gate :> Task)
-                resumed ()
-                return! callee
-            }
-        "A ValueTask<'T>",
-        fun suspend gate resumed callee ->
-            cancellableTask {
-                suspend ()
-                let! _ = ValueTask<int>(gate)
-                resumed ()
-                return! callee
-            }
-        "A ValueTask",
-        fun suspend gate resumed callee ->
-            cancellableTask {
-                suspend ()
-                do! ValueTask(gate :> Task)
-                resumed ()
-                return! callee
-            }
-        "The DisposeAsync of a use",
-        fun suspend gate resumed callee ->
-            cancellableTask {
-                suspend ()
+                  -> CancellableTask<int>)) list =
+        [
+            "A configured task",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
+                    let! _ = gate.ConfigureAwait(false)
+                    resumed ()
+                    return! callee
+                }
+            "A Task<'T>",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
+                    let! _ = gate
+                    resumed ()
+                    return! callee
+                }
+            "A Task",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
+                    do! (gate :> Task)
+                    resumed ()
+                    return! callee
+                }
+            "A ValueTask<'T>",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
+                    let! _ = ValueTask<int>(gate)
+                    resumed ()
+                    return! callee
+                }
+            "A ValueTask",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
+                    do! ValueTask(gate :> Task)
+                    resumed ()
+                    return! callee
+                }
+            "The DisposeAsync of a use",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
 
-                if not gate.IsCompleted then
-                    use _ =
-                        { new IAsyncDisposable with
-                            member _.DisposeAsync() = ValueTask(gate :> Task)
-                        }
+                    if not gate.IsCompleted then
+                        use _ =
+                            { new IAsyncDisposable with
+                                member _.DisposeAsync() = ValueTask(gate :> Task)
+                            }
 
-                    ()
+                        ()
 
-                resumed ()
-                return! callee
-            }
-        "The MoveNextAsync of a for",
-        fun suspend gate resumed callee ->
-            cancellableTask {
-                suspend ()
+                    resumed ()
+                    return! callee
+                }
+            "The MoveNextAsync of a for",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
 
-                for _ in emptyAfter gate do
-                    ()
+                    for _ in emptyAfter gate do
+                        ()
 
-                resumed ()
-                return! callee
-            }
-    ]
+                    resumed ()
+                    return! callee
+                }
+#if !TEST_RUNTIME_ASYNC
+            "A step from RunDynamic",
+            fun suspend gate resumed callee ->
+                CancellableTaskBuilder.RunDynamic(
+                    cancellableTask.Delay(fun () ->
+                        suspend ()
+
+                        cancellableTask.Bind(
+                            (fun (_: CancellationToken) -> gate.ConfigureAwait(false).GetAwaiter()),
+                            fun (_: int) ->
+                                resumed ()
+                                cancellableTask.ReturnFromFinal(cancellableTask.Source callee)
+                        )
+                    )
+                )
+#endif
+        ]
 
     let private flowTests (name: string) (depth: unit -> int) =
         testList name [
