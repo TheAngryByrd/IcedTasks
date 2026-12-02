@@ -77,6 +77,9 @@ module CancellableTasks =
                                 | :? ICriticalNotifyCompletion as awaiter ->
                                     let mutable awaiter = awaiter
 #if NET10_0_OR_GREATER
+                                    // Only static state machines resume at ResumptionPoint. Here a nonzero value tells
+                                    // ReturnFromFinal that the step suspended.
+                                    sm.ResumptionPoint <- 1
 #else
                                     // assert not (isNull awaiter)
 #endif
@@ -421,7 +424,12 @@ module CancellableTasks =
                         sm.Data.TailCallPromise <- sm.Data.MethodBuilder
 
                     CancellableTaskTailCall<'T>
-                        .Call(callee, sm.Data.CancellationToken, sm.Data.TailCallPromise)
+                        .Call(
+                            callee,
+                            sm.Data.CancellationToken,
+                            sm.Data.TailCallPromise,
+                            sm.ResumptionPoint <> 0
+                        )
 
                     false
                 | :? TailCallableCancellableTask<'T> as callee ->

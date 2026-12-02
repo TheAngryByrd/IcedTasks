@@ -84,6 +84,14 @@ type RuntimeTailCallState private () =
         | null -> RuntimeTailCallState.Create()
         | state -> state
 
+    /// <summary>Records that the code on the current thread suspends at an await.</summary>
+    /// <remarks>A step that suspends and then resumes inline, before its <c>Body</c> call from the loop returns, must not
+    /// give its tail call back to the loop. The loop restores <c>Calling</c> when the <c>Body</c> call returns.</remarks>
+    static member Suspending() =
+        match RuntimeTailCallState.current with
+        | null -> ()
+        | state -> state.Calling <- null
+
     /// <summary>Calls the <c>Body</c> of <paramref name="callee"/> as step <paramref name="step"/> of the chain of
     /// <paramref name="driver"/>.</summary>
     [<System.Diagnostics.StackTraceHidden>]

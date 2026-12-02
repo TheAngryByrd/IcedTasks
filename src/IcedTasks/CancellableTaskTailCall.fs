@@ -157,19 +157,27 @@ type CancellableTaskTailCall<'T> private () =
     static val mutable private pending: PendingTailCall
 
     /// <summary>Continues the chain that owns <paramref name="promise"/> with <paramref name="callee"/>.</summary>
-    /// <remarks>Call this as the last action of a step. If this thread already runs the loop for the chain on the current
-    /// <see cref="T:System.Threading.Tasks.TaskScheduler"/>, the loop starts the callee after the current step returns.</remarks>
+    /// <remarks>Call this as the last action of a step. If the step did not suspend, and this thread already runs the loop
+    /// for the chain on the current <see cref="T:System.Threading.Tasks.TaskScheduler"/>, the loop starts the callee after
+    /// the current step returns. Otherwise, this call starts the callee and runs the rest of the chain.</remarks>
+    /// <param name="callee">The tail call of the step.</param>
+    /// <param name="ct">The token of the chain.</param>
+    /// <param name="promise">The method builder of the chain.</param>
+    /// <param name="resumed">True when the step suspended at least once before its tail call.</param>
     static member Call
         (
             callee: TailCallableCancellableTask<'T>,
             ct: CancellationToken,
-            promise: AsyncTaskMethodBuilder<'T>
+            promise: AsyncTaskMethodBuilder<'T>,
+            resumed: bool
         ) : unit =
         let chain = promise.Task
 
-        // A step that resumes inline inside the loop's call is on the thread of the loop, but can be on another scheduler.
+        // A step that resumes inline inside the loop's call is on the thread of the loop. Its callee must start
+        // before the code that resumed it returns.
         if
-            Object.ReferenceEquals(CancellableTaskTailCall<'T>.driving, chain)
+            not resumed
+            && Object.ReferenceEquals(CancellableTaskTailCall<'T>.driving, chain)
             && Object.ReferenceEquals(
                 CancellableTaskTailCall<'T>.drivingScheduler,
                 TaskScheduler.Current
