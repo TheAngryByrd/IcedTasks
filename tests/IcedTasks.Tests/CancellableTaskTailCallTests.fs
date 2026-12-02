@@ -139,6 +139,41 @@ module CancellableTaskTailCallTests =
                 return! framesAfterInnerChain (n - 1)
         }
 
+    /// A tail loop in which each step starts a computation and does not await it.
+    let rec private framesAfterStart (start: unit -> Task) (n: int) : CancellableTask<int> =
+        cancellableTask {
+            start ()
+            |> ignore
+
+            if n = 0 then
+                return StackTrace().FrameCount
+            else
+                return! framesAfterStart start (n - 1)
+        }
+
+    [<Struct; NoEquality; NoComparison>]
+    type InlineResumeAwaiter =
+        member _.IsCompleted = false
+        member _.GetResult() = 1
+
+        interface ICriticalNotifyCompletion with
+            member _.OnCompleted(continuation) = continuation.Invoke()
+            member _.UnsafeOnCompleted(continuation) = continuation.Invoke()
+
+    [<Struct; NoEquality; NoComparison>]
+    type InlineResume =
+        member _.GetAwaiter() = InlineResumeAwaiter()
+
+    let rec private inlineResumeLoop (n: int) : CancellableTask<int> =
+        cancellableTask {
+            let! one = InlineResume()
+
+            if n = 0 then
+                return one
+            else
+                return! inlineResumeLoop (n - 1)
+        }
+
     let rec private isEven (n: int) : CancellableTask<bool> =
         cancellableTask { if n = 0 then return true else return! isOdd (n - 1) }
 
@@ -280,6 +315,66 @@ module CancellableTaskTailCallTests =
                     growth
                     100
                     $"Frames at depth 1000: {shallow}, at depth 5000: {deep}."
+
+            testCase
+                "A tail loop whose steps each start a cancellableTask that suspends, and do not await it, has the same number of frames at depth 1000 and 5000"
+            <| fun () ->
+                requireLimitBetween 0 1000
+                let gate = TaskCompletionSource<int>()
+
+                let start () =
+                    (cancellableTask {
+                        let! value = gate.Task
+                        return value
+                    })
+                        CancellationToken.None
+                    :> Task
+
+                let shallow, deep, growth =
+                    frameGrowth (fun n ->
+                        resultOf (framesAfterStart start n CancellationToken.None)
+                    )
+
+                gate.SetResult 0
+
+                Expect.isLessThan
+                    growth
+                    100
+                    $"Frames at depth 1000: {shallow}, at depth 5000: {deep}."
+
+            testCase
+                "A tail loop whose steps each start a backgroundCancellableTask that suspends, and do not await it, completes at depth 5000 on a 1 MB stack"
+            <| fun () ->
+                requireLimitBetween 0 1000
+                let gate = TaskCompletionSource<int>()
+
+                let start () =
+                    (backgroundCancellableTask {
+                        let! value = gate.Task
+                        return value
+                    })
+                        CancellationToken.None
+                    :> Task
+
+                let frames =
+                    onThread
+                        smallStack
+                        (fun () -> resultOf (framesAfterStart start 5000 CancellationToken.None))
+
+                gate.SetResult 0
+                Expect.isGreaterThan frames 0 "The loop returns the frame count of its last step."
+
+            testCase
+                "A tail loop over an awaiter that resumes inside UnsafeOnCompleted completes at depth 5000 on a 1 MB stack"
+            <| fun () ->
+                requireLimitBetween 0 1000
+
+                let result =
+                    onThread
+                        smallStack
+                        (fun () -> resultOf (inlineResumeLoop 5000 CancellationToken.None))
+
+                Expect.equal result 1 "The last step returns the result of its await."
 
             testCase "Tail calls below the depth limit keep a frame for each level"
             <| fun () ->

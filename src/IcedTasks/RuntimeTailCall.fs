@@ -19,14 +19,19 @@ type RuntimeTailCallable<'T>() =
     [<DefaultValue(false)>]
     val mutable Body: CancellationToken -> Task<'T>
 
-    override this.Invoke(cancellationToken) = this.Body cancellationToken
+    /// <summary>Calls <c>Body</c>. A suspension in the body does not count as a suspension of the calling step.</summary>
+    override this.Invoke(cancellationToken) =
+        let state = RuntimeTailCallState.Current
+        let suspended = state.Suspended
+        let task = this.Body cancellationToken
+        state.Suspended <- suspended
+        task
 
 /// <summary>The tail-call state of one thread. It carries a tail call from <c>ReturnFromFinal</c> to <c>Run</c>,
 /// the depth and the driver from a caller to the <c>Body</c> that it calls next,
 /// and a tail call from a driven step back to the loop that calls it.</summary>
 /// <remarks>Each value is set and read on the same thread.</remarks>
-[<Sealed>]
-type RuntimeTailCallState private () =
+and [<Sealed>] RuntimeTailCallState private () =
     [<ThreadStatic; DefaultValue>]
     static val mutable private current: RuntimeTailCallState | null
 
@@ -52,7 +57,6 @@ type RuntimeTailCallState private () =
     val mutable Next: obj | null
 
     /// <summary>The driver whose loop is in a <c>Body</c> call on this thread, or null.</summary>
-    /// <remarks>An await that suspends sets it to null, until the <c>Body</c> call returns.</remarks>
     [<DefaultValue>]
     val mutable Calling: obj | null
 
@@ -69,6 +73,14 @@ type RuntimeTailCallState private () =
     [<DefaultValue>]
     val mutable HandbackFlow: TailCallFlow
 
+    /// <summary>True when code on this thread suspended at an await of a cancellable runtime builder after the loop
+    /// of <c>Calling</c> started its <c>Body</c> call.</summary>
+    /// <remarks>The loop restores it when the <c>Body</c> call returns.
+    /// <see cref="M:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1.Invoke(System.Threading.CancellationToken)"/>
+    /// restores it when the body of a computation that the step starts returns.</remarks>
+    [<DefaultValue>]
+    val mutable Suspended: bool
+
     [<MethodImpl(MethodImplOptions.NoInlining)>]
     static member private Create() =
         let state = RuntimeTailCallState()
@@ -83,11 +95,11 @@ type RuntimeTailCallState private () =
 
     /// <summary>Records that the code on the current thread suspends at an await.</summary>
     /// <remarks>A step that suspends and then resumes inline, before its <c>Body</c> call from the loop returns, must not
-    /// give its tail call back to the loop. The loop restores <c>Calling</c> when the <c>Body</c> call returns.</remarks>
+    /// give its tail call back to the loop. This call sets <c>Suspended</c>.</remarks>
     static member Suspending() =
         match RuntimeTailCallState.current with
         | null -> ()
-        | state -> state.Calling <- null
+        | state -> state.Suspended <- true
 
     /// <summary>Calls the <c>Body</c> of <paramref name="callee"/> as step <paramref name="step"/> of the chain of
     /// <paramref name="driver"/>.</summary>
@@ -153,10 +165,12 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
             // An AsyncLocal change callback can start another chain, or resume an older step, on this thread inside the Body call.
             let calling = state.Calling
             let callingStep = state.CallingStep
+            let suspended = state.Suspended
             let handback = state.Handback
             let handbackFlow = state.HandbackFlow
             state.Calling <- box this
             state.CallingStep <- number
+            state.Suspended <- false
             state.Handback <- null
             let mutable next = null
             let mutable flow = Unchecked.defaultof<TailCallFlow>
@@ -172,6 +186,7 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
                     flow <- state.HandbackFlow
                     state.Calling <- calling
                     state.CallingStep <- callingStep
+                    state.Suspended <- suspended
                     state.Handback <- handback
                     state.HandbackFlow <- handbackFlow
 
@@ -196,15 +211,17 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
         entry.Apply()
 
     /// <summary>Continues the chain with <paramref name="next"/>, the tail call of step <paramref name="step"/>.</summary>
-    /// <remarks>When the current thread is in the <c>Body</c> call of this step from the loop, and the step did not suspend,
-    /// the loop runs <paramref name="next"/> after that call returns. Otherwise, this call runs <paramref name="next"/>
-    /// and the rest of the chain on the current thread.</remarks>
+    /// <remarks>When the current thread is in the <c>Body</c> call of this step from the loop, and the step did not suspend
+    /// or the stack is low, the loop runs <paramref name="next"/> after that call returns. Otherwise, this call runs
+    /// <paramref name="next"/> and the rest of the chain on the current thread.</remarks>
     member this.HandOver(next: RuntimeTailCallable<'T>, step: int64) =
         let state = RuntimeTailCallState.Current
 
         if
             Object.ReferenceEquals(state.Calling, this)
             && state.CallingStep = step
+            && (not state.Suspended
+                || not (CancellableTaskTailCallDepth.HasStackRoom()))
         then
             state.Handback <- box next
             state.HandbackFlow <- TailCallFlow.Capture()
