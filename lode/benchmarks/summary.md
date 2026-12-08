@@ -14,7 +14,13 @@ Benchmark classes in `benchmarks/FSharpBenchmarks/`:
 - `FileWriteBenchmarks` (`FileWritingBenchmarks.fs`)
 - `ParallelAsyncBenchmarks` (`ParallelAsyncBenchmarks.fs`)
 
-Most classes compare a C# baseline with F# `async`, Ply, `task`, `valueTask`, `cancellableTask`, and `cancellableValueTask`. `ParallelAsyncBenchmarks` uses an F# baseline. `Program.fs` uses `BenchmarkSwitcher.FromAssembly`, so a filter selects the class.
+Most classes compare a C# baseline with F# `async`, `continueWithTask`, `task`, `valueTask`, `cancellableTask`, and `cancellableValueTask`. `ParallelAsyncBenchmarks` uses an F# baseline. `Program.fs` uses `BenchmarkSwitcher.FromAssembly`, so a filter selects the class.
+
+The benchmark project defines `continueWithTask`. Each bind calls `Task.ContinueWith` with `ExecuteSynchronously` on `TaskScheduler.Default`. The builder calls `Unwrap` to wait for the task from the continuation. Its `ValueTask<'T>` bind includes the cost of `AsTask()`.
+
+The generic `Bind` overloads accept an awaiter or a value with a `GetAwaiter()` method. The awaiter must implement `INotifyCompletion` and provide `IsCompleted` and `GetResult()`. For a pending awaiter, the builder registers the task continuation before it calls `OnCompleted`. The callback signals a `TaskCompletionSource`. The continuation reads the result once. This path handles `Task.Yield()` in the ten-yield benchmark.
+
+The builder members and their helper functions use `inline`. Their function parameters use `[<InlineIfLambda>]` so the F# compiler can inline benchmark lambdas at the call site.
 
 ```powershell
 # benchmarks/FSharpBenchmarks/asyncCompletion.ps1
@@ -42,7 +48,7 @@ dotnet run -c Release -f net10.0 -- --filter "*IcedTasks.Benchmarks.AsyncComplet
 </PropertyGroup>
 ```
 
-The benchmark files open `IcedTasks.Polyfill.RuntimeTask` under `#if BENCHMARK_RUNTIME_ASYNC`. `async` and Ply (`FSharp.Control.Tasks.Affine.task`) are the same in both jobs, so they show the noise between the jobs.
+The benchmark files open `IcedTasks.Polyfill.RuntimeTask` under `#if BENCHMARK_RUNTIME_ASYNC`. Both jobs use the same `async` and `continueWithTask` builders. Their results show how much the measurements vary between jobs.
 
 `docsSrc/Explanations/Runtime-async-task-builders.md` (section "Performance") shows the results of one run. Update that table when a new run changes the conclusions.
 

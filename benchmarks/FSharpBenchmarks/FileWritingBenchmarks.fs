@@ -49,31 +49,12 @@ type FileWriteBenchmarks() =
             .GetResult()
 
 
-    [<BenchmarkCategory("ManyWriteFile", fsharp, plyTaskBuilder);
+    [<BenchmarkCategory("ManyWriteFile", fsharp, continueWithTaskBuilder);
       Benchmark(OperationsPerInvoke = manyIterationsConst)>]
-    member x.FSharp_ManyWriteFile_ply() =
+    member x.FSharp_ManyWriteFile_ContinueWithTaskBuilder() =
         let path = getTempFileName ()
 
-        (FSharp.Control.Tasks.Affine.task {
-            let junk = Array.zeroCreate x.bufferSize
-            use file = File.Create(path)
-
-            for i = 1 to x.manyIterations do
-                do! file.WriteAsync(junk, 0, junk.Length)
-
-        })
-            .GetAwaiter()
-            .GetResult()
-
-        File.Delete(path)
-
-
-    [<BenchmarkCategory("ManyWriteFile", fsharp, plyTaskBuilder);
-      Benchmark(OperationsPerInvoke = manyIterationsConst)>]
-    member x.FSharp_ManyWriteFile_plyValueTask() =
-        let path = getTempFileName ()
-
-        (FSharp.Control.Tasks.Affine.vtask {
+        (continueWithTask {
             let junk = Array.zeroCreate x.bufferSize
             use file = File.Create(path)
 

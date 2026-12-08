@@ -40,10 +40,7 @@ module Categories =
     let asyncBuilder = "AsyncBuilder"
 
     [<Literal>]
-    let plyTaskBuilder = "PlyTaskBuilder"
-
-    [<Literal>]
-    let plyValueTaskBuilder = "PlyValueTaskBuilder"
+    let continueWithTaskBuilder = "ContinueWithTaskBuilder"
 
     [<Literal>]
     let cancellableTaskBuilder = "CancellableTaskBuilder"
