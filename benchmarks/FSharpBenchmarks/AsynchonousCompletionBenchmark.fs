@@ -42,23 +42,8 @@ module AsyncHelpers =
             return 100
         }
 
-    let fsharp_tenBindAsync_PlyTaskBuilder () =
-        FSharp.Control.Tasks.Affine.task {
-            do! taskYield ()
-            do! taskYield ()
-            do! taskYield ()
-            do! taskYield ()
-            do! taskYield ()
-            do! taskYield ()
-            do! taskYield ()
-            do! taskYield ()
-            do! taskYield ()
-            do! taskYield ()
-            return 100
-        }
-
-    let fsharp_tenBindAsync_PlyValueTaskBuilder () =
-        FSharp.Control.Tasks.Affine.vtask {
+    let fsharp_tenBindAsync_ContinueWithTaskBuilder () =
+        continueWithTask {
             do! taskYield ()
             do! taskYield ()
             do! taskYield ()
@@ -207,23 +192,13 @@ type AsyncCompletionBenchmarks() =
         z
 
 
-    [<BenchmarkCategory(AsyncBinds, fsharp, plyTaskBuilder);
+    [<BenchmarkCategory(AsyncBinds, fsharp, continueWithTaskBuilder);
       Benchmark(OperationsPerInvoke = manyIterationsConst)>]
-    member x.FSharp_TenBindsAsync_PlyTaskBuilder() =
+    member x.FSharp_TenBindsAsync_ContinueWithTaskBuilder() =
         let mutable z = 0
 
         for i in 1 .. x.manyIterations do
-            z <- fsharp_tenBindAsync_PlyTaskBuilder().GetAwaiter().GetResult()
-
-        z
-
-    [<BenchmarkCategory(AsyncBinds, fsharp, plyValueTaskBuilder);
-      Benchmark(OperationsPerInvoke = manyIterationsConst)>]
-    member x.FSharp_TenBindsAsync_PlyValueTaskBuilder() =
-        let mutable z = 0
-
-        for i in 1 .. x.manyIterations do
-            z <- fsharp_tenBindAsync_PlyValueTaskBuilder().GetAwaiter().GetResult()
+            z <- fsharp_tenBindAsync_ContinueWithTaskBuilder().GetAwaiter().GetResult()
 
         z
 

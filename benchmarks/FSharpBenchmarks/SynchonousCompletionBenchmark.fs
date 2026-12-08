@@ -31,10 +31,8 @@ module SyncHelpers =
     let sync_cancellableValueTask () =
         fun (ct: CancellationToken) -> ValueTask<int>(100)
 
-    // ===== F# Ply TaskBuilder =====
-
-    let fsharp_tenBindSync_plyTaskBuilder_BindTask () =
-        FSharp.Control.Tasks.Affine.task {
+    let fsharp_tenBindSync_ContinueWithTaskBuilder_BindTask () =
+        continueWithTask {
             let! res1 = sync_Task ()
             let! res2 = sync_Task ()
             let! res3 = sync_Task ()
@@ -60,63 +58,8 @@ module SyncHelpers =
         }
 
 
-    let fsharp_tenBindSync_plyTaskBuilder_BindValueTask () =
-        FSharp.Control.Tasks.Affine.task {
-            let! res1 = sync_ValueTask ()
-            let! res2 = sync_ValueTask ()
-            let! res3 = sync_ValueTask ()
-            let! res4 = sync_ValueTask ()
-            let! res5 = sync_ValueTask ()
-            let! res6 = sync_ValueTask ()
-            let! res7 = sync_ValueTask ()
-            let! res8 = sync_ValueTask ()
-            let! res9 = sync_ValueTask ()
-            let! res10 = sync_ValueTask ()
-
-            return
-                res1
-                + res2
-                + res3
-                + res4
-                + res5
-                + res6
-                + res7
-                + res8
-                + res9
-                + res10
-        }
-
-    // ==== F# Ply ValueTaskBuilder ===
-
-    let fsharp_tenBindSync_plyValueTaskBuilder_BindTask () =
-        FSharp.Control.Tasks.Affine.vtask {
-            let! res1 = sync_Task ()
-            let! res2 = sync_Task ()
-            let! res3 = sync_Task ()
-            let! res4 = sync_Task ()
-            let! res5 = sync_Task ()
-            let! res6 = sync_Task ()
-            let! res7 = sync_Task ()
-            let! res8 = sync_Task ()
-            let! res9 = sync_Task ()
-            let! res10 = sync_Task ()
-
-            return
-                res1
-                + res2
-                + res3
-                + res4
-                + res5
-                + res6
-                + res7
-                + res8
-                + res9
-                + res10
-        }
-
-
-    let fsharp_tenBindSync_plyValueTaskBuilder_BindValueTask () =
-        FSharp.Control.Tasks.Affine.vtask {
+    let fsharp_tenBindSync_ContinueWithTaskBuilder_BindValueTask () =
+        continueWithTask {
             let! res1 = sync_ValueTask ()
             let! res2 = sync_ValueTask ()
             let! res3 = sync_ValueTask ()
@@ -676,44 +619,23 @@ type SyncCompletionBenchmarks() =
 
         z
 
-    [<BenchmarkCategory(NonAsyncBinds, fsharp, plyTaskBuilder, bindTask);
+    [<BenchmarkCategory(NonAsyncBinds, fsharp, continueWithTaskBuilder, bindTask);
       Benchmark(OperationsPerInvoke = manyIterationsConst)>]
-    member x.Fsharp_TenBindSync_plyTaskBuilder_BindTask() =
+    member x.Fsharp_TenBindSync_ContinueWithTaskBuilder_BindTask() =
         let mutable z = 0
 
         for i in 1 .. x.manyIterations do
-            z <- fsharp_tenBindSync_plyTaskBuilder_BindTask().GetAwaiter().GetResult()
+            z <- fsharp_tenBindSync_ContinueWithTaskBuilder_BindTask().GetAwaiter().GetResult()
 
         z
 
-    [<BenchmarkCategory(NonAsyncBinds, fsharp, plyTaskBuilder, bindValueTask);
+    [<BenchmarkCategory(NonAsyncBinds, fsharp, continueWithTaskBuilder, bindValueTask);
       Benchmark(OperationsPerInvoke = manyIterationsConst)>]
-    member x.Fsharp_TenBindSync_plyTaskBuilder_BindValueTask() =
+    member x.Fsharp_TenBindSync_ContinueWithTaskBuilder_BindValueTask() =
         let mutable z = 0
 
         for i in 1 .. x.manyIterations do
-            z <- fsharp_tenBindSync_plyTaskBuilder_BindValueTask().GetAwaiter().GetResult()
-
-        z
-
-
-    [<BenchmarkCategory(NonAsyncBinds, fsharp, plyValueTaskBuilder, bindTask);
-      Benchmark(OperationsPerInvoke = manyIterationsConst)>]
-    member x.Fsharp_TenBindSync_plyValueTaskBuilder_BindTask() =
-        let mutable z = 0
-
-        for i in 1 .. x.manyIterations do
-            z <- fsharp_tenBindSync_plyValueTaskBuilder_BindTask().GetAwaiter().GetResult()
-
-        z
-
-    [<BenchmarkCategory(NonAsyncBinds, fsharp, plyValueTaskBuilder, bindValueTask);
-      Benchmark(OperationsPerInvoke = manyIterationsConst)>]
-    member x.Fsharp_TenBindSync_plyValueTaskBuilder_BindValueTask() =
-        let mutable z = 0
-
-        for i in 1 .. x.manyIterations do
-            z <- fsharp_tenBindSync_plyValueTaskBuilder_BindValueTask().GetAwaiter().GetResult()
+            z <- fsharp_tenBindSync_ContinueWithTaskBuilder_BindValueTask().GetAwaiter().GetResult()
 
         z
 
