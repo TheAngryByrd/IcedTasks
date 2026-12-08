@@ -55,37 +55,21 @@ module RuntimeCancellableTaskBase =
             : Started<'TResult> =
             Started(fun () -> awaitAwaiter awaiter)
 
-        /// <summary>Awaits the task with <c>AsyncHelpers.Await</c>. Before it suspends, it calls <c>RuntimeTailCallState.Suspending</c>.</summary>
+        /// <summary>Awaits the task with its awaiter, as <c>awaitAwaiter</c> does.</summary>
         [<NoDynamicInvocation>]
-        let inline awaitTask (task: Task<'T>) : 'T =
-            if not task.IsCompleted then
-                RuntimeTailCallState.Suspending()
+        let inline awaitTask (task: Task<'T>) : 'T = awaitAwaiter (task.GetAwaiter())
 
-            AsyncHelpers.Await task
-
-        /// <summary>Awaits the task with <c>AsyncHelpers.Await</c>. Before it suspends, it calls <c>RuntimeTailCallState.Suspending</c>.</summary>
+        /// <summary>Awaits the task with its awaiter, as <c>awaitAwaiter</c> does.</summary>
         [<NoDynamicInvocation>]
-        let inline awaitUnitTask (task: Task) : unit =
-            if not task.IsCompleted then
-                RuntimeTailCallState.Suspending()
+        let inline awaitUnitTask (task: Task) : unit = awaitAwaiter (task.GetAwaiter())
 
-            AsyncHelpers.Await task
-
-        /// <summary>Awaits the value task with <c>AsyncHelpers.Await</c>. Before it suspends, it calls <c>RuntimeTailCallState.Suspending</c>.</summary>
+        /// <summary>Awaits the value task with its awaiter, as <c>awaitAwaiter</c> does.</summary>
         [<NoDynamicInvocation>]
-        let inline awaitValueTask (task: ValueTask<'T>) : 'T =
-            if not task.IsCompleted then
-                RuntimeTailCallState.Suspending()
+        let inline awaitValueTask (task: ValueTask<'T>) : 'T = awaitAwaiter (task.GetAwaiter())
 
-            AsyncHelpers.Await task
-
-        /// <summary>Awaits the value task with <c>AsyncHelpers.Await</c>. Before it suspends, it calls <c>RuntimeTailCallState.Suspending</c>.</summary>
+        /// <summary>Awaits the value task with its awaiter, as <c>awaitAwaiter</c> does.</summary>
         [<NoDynamicInvocation>]
-        let inline awaitUnitValueTask (task: ValueTask) : unit =
-            if not task.IsCompleted then
-                RuntimeTailCallState.Suspending()
-
-            AsyncHelpers.Await task
+        let inline awaitUnitValueTask (task: ValueTask) : unit = awaitAwaiter (task.GetAwaiter())
 
         /// <summary>Runs the body, and then awaits <c>DisposeAsync</c> on the resource, as <c>RuntimeCancellableAwait.usingAsync</c> does.</summary>
         /// <remarks>Before it suspends, it calls <c>RuntimeTailCallState.Suspending</c>.</remarks>
