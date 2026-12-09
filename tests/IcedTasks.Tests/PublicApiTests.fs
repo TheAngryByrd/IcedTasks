@@ -17,7 +17,11 @@ let private expectedLibraryTargetFramework =
 #if NET11_0_OR_GREATER
     "net11.0"
 #else
+#if NET10_0_OR_GREATER
+    "net10.0"
+#else
     "net9.0"
+#endif
 #endif
 #endif
 #endif
@@ -27,6 +31,7 @@ let private libraryTargetFramework () =
     | [| :? TargetFrameworkAttribute as attribute |] ->
         match attribute.FrameworkName with
         | ".NETCoreApp,Version=v11.0" -> "net11.0"
+        | ".NETCoreApp,Version=v10.0" -> "net10.0"
         | ".NETCoreApp,Version=v9.0" -> "net9.0"
         | ".NETStandard,Version=v2.1" -> "netstandard2.1"
         | ".NETStandard,Version=v2.0" -> "netstandard2.0"
@@ -34,9 +39,10 @@ let private libraryTargetFramework () =
             failwith $"No 0.11.9 API baseline exists for the IcedTasks build that targets {other}."
     | _ -> failwith "The IcedTasks assembly has no TargetFrameworkAttribute."
 
-// IcedTasks 0.11.9 has no net11.0 build, so a net11.0 consumer of 0.11.9 used the net9.0 build.
+// IcedTasks 0.11.9 has no net10.0 or net11.0 build, so such a consumer of 0.11.9 used the net9.0 build.
 let private baselineTargetFramework targetFramework =
     match targetFramework with
+    | "net10.0"
     | "net11.0" -> "net9.0"
     | other -> other
 
@@ -97,21 +103,26 @@ let private compareWithBaseline
     Expect.isNonEmpty baseline $"The 0.11.9 {baselineFramework} baseline file must exist."
 
     let additions = readEntries (publicApiFile $"additions-{targetFramework}.txt")
+    let removals = readEntries (publicApiFile $"removals-{targetFramework}.txt")
 
     let actual =
         PublicApiListing.withMetadata assemblyPath dependencyDirectories PublicApiListing.describe
         |> Set.ofList
 
-    let missing = Set.difference baseline actual
+    let removed = Set.difference baseline actual
+    let missing = Set.difference removed removals
+    let staleRemovals = Set.difference removals removed
     let added = Set.difference actual baseline
     let unlisted = Set.difference added additions
     let staleAdditions = Set.difference additions added
 
     let report = [
         if not missing.IsEmpty then
-            $"""Entries of the 0.11.9 {baselineFramework} API that the {targetFramework} build does not have:{Environment.NewLine}{lines "-" missing}"""
+            $"""Entries of the 0.11.9 {baselineFramework} API that the {targetFramework} build does not have:{Environment.NewLine}{lines "-" missing}{Environment.NewLine}List each accepted removal in removals-{targetFramework}.txt."""
         if not unlisted.IsEmpty then
             $"""Entries that the {targetFramework} build adds and that additions-{targetFramework}.txt does not list:{Environment.NewLine}{lines "+" unlisted}"""
+        if not staleRemovals.IsEmpty then
+            $"""Entries of removals-{targetFramework}.txt that the build still has:{Environment.NewLine}{lines "?" staleRemovals}"""
         if not staleAdditions.IsEmpty then
             $"""Entries of additions-{targetFramework}.txt that the build does not add:{Environment.NewLine}{lines "?" staleAdditions}"""
     ]

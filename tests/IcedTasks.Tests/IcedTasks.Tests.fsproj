@@ -39,6 +39,7 @@
     <Compile Include="PoolingValueTaskTests.fs" />
     <Compile Include="PoolingValueTaskDynamicTests.fs" />
     <Compile Include="CancellableTaskTests.fs" />
+    <Compile Include="CancellableTaskTailCallTests.fs" />
     <Compile Include="CancellableValueTaskTests.fs" />
     <Compile Include="CancellablePoolingValueTaskTests.fs" />
     <Compile Include="ColdTaskTests.fs" />

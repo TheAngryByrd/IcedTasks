@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- [Add a `net10.0` library build. In it, a tail `return!` of a `cancellableTask` value in `cancellableTask` is a tail call when the consumer compiles with F# 10 or later. The chain awaits for the first 64 tail calls in a row, then hands over, so the stack and the heap of a tail loop stay the same size. The `AppContext` setting `IcedTasks.CancellableTask.TailCallBindDepth` or the environment variable `IcedTasks__CancellableTask__TailCallBindDepth` changes the limit. The runtime-async `cancellableTask` on `net11.0` has the same behavior](https://github.com/TheAngryByrd/IcedTasks/pull/90) - Credits @TheAngryByrd
+
 ## [0.12.0-beta002] - 2026-11-23
 
 ### Changed

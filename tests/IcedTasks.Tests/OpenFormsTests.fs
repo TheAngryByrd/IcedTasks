@@ -140,6 +140,29 @@ module CancellableTasksOpen =
             return result
         }
 
+module QualifiedCancellableTaskBuilder =
+    open IcedTasks.CancellableTaskBase
+
+    let private builder =
+        IcedTasks.CancellableTasks.CancellableTaskBuilder.cancellableTask
+
+    let leaf: CancellationToken -> Task<int> = builder { return 11 }
+
+    let returns: CancellationToken -> Task<int> = builder { return! leaf }
+
+    let binds: CancellationToken -> Task<int> =
+        builder {
+            let! x = leaf
+            return x + 1
+        }
+
+    let merges: CancellationToken -> Task<int> =
+        builder {
+            let! a = leaf
+            and! b = leaf
+            return a + b
+        }
+
 module CancellableValueTasksOpen =
     open IcedTasks.CancellableTaskBase
     open IcedTasks.CancellableValueTasks
@@ -341,6 +364,14 @@ let tests =
                 "Each state machine abbreviation resolves"
 
             Expect.equal (PublicAbbreviations.awaitedValue ()) 4 "Awaitable and Awaiter constraints"
+
+        testCase
+            "a qualified cancellableTask with only CancellableTaskBase open binds and returns a cancellable task"
+        <| fun () ->
+            let token = CancellationToken.None
+            Expect.equal (QualifiedCancellableTaskBuilder.returns(token).Result) 11 "return!"
+            Expect.equal (QualifiedCancellableTaskBuilder.binds(token).Result) 12 "let!"
+            Expect.equal (QualifiedCancellableTaskBuilder.merges(token).Result) 22 "let! and!"
 
         testCase "each 0.11.9 module open brings its builder or its extensions"
         <| fun () ->
