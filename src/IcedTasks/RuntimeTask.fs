@@ -30,11 +30,13 @@ module RuntimeTaskBase =
     module RuntimeAwait =
 
         /// <summary>Suspends the runtime-async method until the awaiter completes, and then returns its result.</summary>
+        /// <remarks>Before it suspends, it calls <see cref="M:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState.Suspending"/>.</remarks>
         [<NoDynamicInvocation>]
         let inline awaitAwaiter<'Awaiter, 'TResult when Awaiter<'Awaiter, 'TResult>>
             (awaiter: 'Awaiter)
             : 'TResult =
             if not (Awaiter.IsCompleted awaiter) then
+                RuntimeTailCallState.Suspending()
                 AsyncHelpers.UnsafeAwaitAwaiter awaiter
 
             Awaiter.GetResult awaiter
@@ -45,6 +47,43 @@ module RuntimeTaskBase =
             (awaiter: 'Awaiter)
             : Started<'TResult> =
             Started(fun () -> awaitAwaiter awaiter)
+
+        /// <summary>Awaits the task with <c>AsyncHelpers.Await</c>.</summary>
+        /// <remarks>Before it suspends, it calls <see cref="M:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState.Suspending"/>.</remarks>
+        [<NoDynamicInvocation>]
+        let inline awaitTask (task: Task<'T>) : 'T =
+            // AsyncHelpers.Await checks the completion again, so a completion between the two checks records a suspension that did not occur.
+            if not task.IsCompleted then
+                RuntimeTailCallState.Suspending()
+
+            AsyncHelpers.Await task
+
+        /// <summary>Awaits the task with <c>AsyncHelpers.Await</c>.</summary>
+        /// <remarks>Before it suspends, it calls <see cref="M:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState.Suspending"/>.</remarks>
+        [<NoDynamicInvocation>]
+        let inline awaitUnitTask (task: Task) : unit =
+            if not task.IsCompleted then
+                RuntimeTailCallState.Suspending()
+
+            AsyncHelpers.Await task
+
+        /// <summary>Awaits the value task with <c>AsyncHelpers.Await</c>.</summary>
+        /// <remarks>Before it suspends, it calls <see cref="M:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState.Suspending"/>.</remarks>
+        [<NoDynamicInvocation>]
+        let inline awaitValueTask (task: ValueTask<'T>) : 'T =
+            if not task.IsCompleted then
+                RuntimeTailCallState.Suspending()
+
+            AsyncHelpers.Await task
+
+        /// <summary>Awaits the value task with <c>AsyncHelpers.Await</c>.</summary>
+        /// <remarks>Before it suspends, it calls <see cref="M:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState.Suspending"/>.</remarks>
+        [<NoDynamicInvocation>]
+        let inline awaitUnitValueTask (task: ValueTask) : unit =
+            if not task.IsCompleted then
+                RuntimeTailCallState.Suspending()
+
+            AsyncHelpers.Await task
 
         /// <summary>Runs the body, and then awaits <c>DisposeAsync</c> on the resource.</summary>
         /// <remarks>
@@ -68,7 +107,7 @@ module RuntimeTaskBase =
 
             // A rethrow after a suspending finally loses the stack trace: https://github.com/dotnet/fsharp/issues/20869
             if not (isNull (box resource)) then
-                AsyncHelpers.Await(resource.DisposeAsync())
+                awaitUnitValueTask (resource.DisposeAsync())
 
             match failure with
             | null -> result
@@ -156,7 +195,7 @@ module RuntimeTaskBase =
             this.Using(
                 sequence.GetAsyncEnumerator CancellationToken.None,
                 fun enumerator ->
-                    while AsyncHelpers.Await(enumerator.MoveNextAsync()) do
+                    while RuntimeAwait.awaitValueTask (enumerator.MoveNextAsync()) do
                         body enumerator.Current
             )
 
@@ -264,40 +303,40 @@ module RuntimeTaskBase =
             /// <summary>Gives the task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: Task<'T>) =
-                Started(fun () -> AsyncHelpers.Await task)
+                Started(fun () -> RuntimeAwait.awaitTask task)
 
             /// <summary>Gives the task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: Task) =
-                Started(fun () -> AsyncHelpers.Await task)
+                Started(fun () -> RuntimeAwait.awaitUnitTask task)
 
             /// <summary>Gives the value task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: ValueTask<'T>) =
-                Started(fun () -> AsyncHelpers.Await task)
+                Started(fun () -> RuntimeAwait.awaitValueTask task)
 
             /// <summary>Gives the value task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: ValueTask) =
-                Started(fun () -> AsyncHelpers.Await task)
+                Started(fun () -> RuntimeAwait.awaitUnitValueTask task)
 
             /// <summary>Starts the computation with <c>Async.StartImmediateAsTask</c>, and gives the task to the builder.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(computation: Async<'T>) =
                 let task = Async.StartImmediateAsTask computation
-                Started(fun () -> AsyncHelpers.Await task)
+                Started(fun () -> RuntimeAwait.awaitTask task)
 
             /// <summary>Starts the cold task, and gives its task to the builder.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(coldTask: unit -> Task<'T>) =
                 let task = coldTask ()
-                Started(fun () -> AsyncHelpers.Await task)
+                Started(fun () -> RuntimeAwait.awaitTask task)
 
             /// <summary>Starts the cold task, and gives its task to the builder.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(coldTask: unit -> Task) =
                 let task = coldTask ()
-                Started(fun () -> AsyncHelpers.Await task)
+                Started(fun () -> RuntimeAwait.awaitUnitTask task)
 
 /// <summary>Contains the runtime-async <c>task</c>, <c>backgroundTask</c>, <c>valueTask</c>, <c>coldTask</c>, and <c>backgroundColdTask</c> builders.</summary>
 /// <remarks>
@@ -325,7 +364,7 @@ module RuntimeTasks =
         /// <remarks>This member is on the builder type so that type inference prefers <c>Task&lt;'T&gt;</c>.</remarks>
         [<NoDynamicInvocation>]
         member inline _.Source(task: Task<'T>) =
-            Started(fun () -> AsyncHelpers.Await task)
+            Started(fun () -> RuntimeAwait.awaitTask task)
 
     /// <summary>Builds a <c>Task&lt;'T&gt;</c> as a .NET runtime-async method that does not run on the caller context.</summary>
     /// <remarks>
@@ -354,7 +393,7 @@ module RuntimeTasks =
         /// <remarks>This member is on the builder type so that type inference prefers <c>Task&lt;'T&gt;</c>.</remarks>
         [<NoDynamicInvocation>]
         member inline _.Source(task: Task<'T>) =
-            Started(fun () -> AsyncHelpers.Await task)
+            Started(fun () -> RuntimeAwait.awaitTask task)
 
     /// <summary>Builds a <c>ValueTask&lt;'T&gt;</c> as a .NET runtime-async method.</summary>
     type RuntimeValueTaskBuilder() =
@@ -369,7 +408,7 @@ module RuntimeTasks =
         /// <remarks>This member is on the builder type so that type inference prefers <c>ValueTask&lt;'T&gt;</c>.</remarks>
         [<NoDynamicInvocation>]
         member inline _.Source(task: ValueTask<'T>) =
-            Started(fun () -> AsyncHelpers.Await task)
+            Started(fun () -> RuntimeAwait.awaitValueTask task)
 
     /// <summary>Builds a cold task, <c>unit -> Task&lt;'T&gt;</c>, as a .NET runtime-async method.</summary>
     /// <remarks>Each call of the cold task runs the computation again.</remarks>
@@ -385,7 +424,7 @@ module RuntimeTasks =
         /// <remarks>This member is on the builder type so that type inference prefers <c>Task&lt;'T&gt;</c>.</remarks>
         [<NoDynamicInvocation>]
         member inline _.Source(task: Task<'T>) =
-            Started(fun () -> AsyncHelpers.Await task)
+            Started(fun () -> RuntimeAwait.awaitTask task)
 
     /// <summary>Builds a cold task, <c>unit -> Task&lt;'T&gt;</c>, as a .NET runtime-async method that does not run on the caller context.</summary>
     /// <remarks>
@@ -416,7 +455,7 @@ module RuntimeTasks =
         /// <remarks>This member is on the builder type so that type inference prefers <c>Task&lt;'T&gt;</c>.</remarks>
         [<NoDynamicInvocation>]
         member inline _.Source(task: Task<'T>) =
-            Started(fun () -> AsyncHelpers.Await task)
+            Started(fun () -> RuntimeAwait.awaitTask task)
 
     /// <summary>Builds a <c>Task&lt;'T&gt;</c> as a .NET runtime-async method.</summary>
     /// <example>

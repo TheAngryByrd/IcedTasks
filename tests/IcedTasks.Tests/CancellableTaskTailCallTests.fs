@@ -538,6 +538,14 @@ module CancellableTaskTailCallTests =
                 }
         }
 
+#if TEST_RUNTIME_ASYNC
+    /// A task that a source extension gives to the source of the runtime-async task builder.
+    type ThroughTaskSource<'T> = ThroughTaskSource of Task<'T>
+
+    type RuntimeCancellableTaskBuilder with
+        member inline _.Source(ThroughTaskSource gate) = task.Source gate
+#endif
+
     /// Steps that call suspend, await gate in one form, call resumed, and then tail-call the callee.
     let private inlineResumeSteps
         : (string *
@@ -629,6 +637,15 @@ module CancellableTaskTailCallTests =
                         )
                     )
                 )
+#else
+            "A source extension that gives the task to the runtime task builder",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
+                    let! _ = ThroughTaskSource gate
+                    resumed ()
+                    return! callee
+                }
 #endif
         ]
 

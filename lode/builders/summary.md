@@ -14,8 +14,8 @@ The builders domain is the library in `src/IcedTasks`. It defines the computatio
     <Compile Include="TaskUnit.fs" />
     <Compile Include="Task.fs" />
     <Compile Include="CancellableTaskTailCall.fs" Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)','net10.0'))" />
-    <Compile Include="RuntimeTask.fs" />
     <Compile Include="RuntimeTailCall.fs" />
+    <Compile Include="RuntimeTask.fs" />
     <Compile Include="RuntimeCancellableTask.fs" />
     <Compile Include="AsyncEx.fs" />
     <Compile Include="ParallelAsync.fs" />

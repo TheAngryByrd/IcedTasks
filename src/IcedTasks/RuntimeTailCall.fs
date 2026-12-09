@@ -73,7 +73,7 @@ and [<Sealed>] RuntimeTailCallState private () =
     [<DefaultValue>]
     val mutable HandbackFlow: TailCallFlow
 
-    /// <summary>True when code on this thread suspended at an await of a cancellable runtime builder after the loop
+    /// <summary>True when code on this thread suspended at an await of a runtime builder after the loop
     /// of <c>Calling</c> started its <c>Body</c> call.</summary>
     /// <remarks>The loop restores it when the <c>Body</c> call returns.
     /// <see cref="M:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1.Invoke(System.Threading.CancellationToken)"/>

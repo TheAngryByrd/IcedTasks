@@ -36,67 +36,6 @@ module RuntimeCancellableTaskBase =
             : WithToken<'Awaiter> =
             WithToken(fun ct -> Awaitable.GetAwaiter(start ct))
 
-        /// <summary>Suspends the runtime-async method until the awaiter completes, and then returns its result.</summary>
-        /// <remarks>Before it suspends, it calls <c>RuntimeTailCallState.Suspending</c>.</remarks>
-        [<NoDynamicInvocation>]
-        let inline awaitAwaiter<'Awaiter, 'TResult when Awaiter<'Awaiter, 'TResult>>
-            (awaiter: 'Awaiter)
-            : 'TResult =
-            if not (Awaiter.IsCompleted awaiter) then
-                RuntimeTailCallState.Suspending()
-                AsyncHelpers.UnsafeAwaitAwaiter awaiter
-
-            Awaiter.GetResult awaiter
-
-        /// <summary>Wraps the awaiter for the builder to await.</summary>
-        [<NoDynamicInvocation>]
-        let inline started<'Awaiter, 'TResult when Awaiter<'Awaiter, 'TResult>>
-            (awaiter: 'Awaiter)
-            : Started<'TResult> =
-            Started(fun () -> awaitAwaiter awaiter)
-
-        /// <summary>Awaits the task with its awaiter, as <c>awaitAwaiter</c> does.</summary>
-        [<NoDynamicInvocation>]
-        let inline awaitTask (task: Task<'T>) : 'T = awaitAwaiter (task.GetAwaiter())
-
-        /// <summary>Awaits the task with its awaiter, as <c>awaitAwaiter</c> does.</summary>
-        [<NoDynamicInvocation>]
-        let inline awaitUnitTask (task: Task) : unit = awaitAwaiter (task.GetAwaiter())
-
-        /// <summary>Awaits the value task with its awaiter, as <c>awaitAwaiter</c> does.</summary>
-        [<NoDynamicInvocation>]
-        let inline awaitValueTask (task: ValueTask<'T>) : 'T = awaitAwaiter (task.GetAwaiter())
-
-        /// <summary>Awaits the value task with its awaiter, as <c>awaitAwaiter</c> does.</summary>
-        [<NoDynamicInvocation>]
-        let inline awaitUnitValueTask (task: ValueTask) : unit = awaitAwaiter (task.GetAwaiter())
-
-        /// <summary>Runs the body, and then awaits <c>DisposeAsync</c> on the resource, as <c>RuntimeCancellableAwait.usingAsync</c> does.</summary>
-        /// <remarks>Before it suspends, it calls <c>RuntimeTailCallState.Suspending</c>.</remarks>
-        [<NoDynamicInvocation>]
-        let inline usingAsync<'Resource, 'T when 'Resource :> IAsyncDisposableNull>
-            (resource: 'Resource)
-            ([<InlineIfLambda>] body: unit -> 'T)
-            : 'T =
-            let mutable failure: ExceptionDispatchInfo | null = null
-
-            let result =
-                try
-                    body ()
-                with ex ->
-                    failure <- ExceptionDispatchInfo.Capture ex
-                    Unchecked.defaultof<'T>
-
-            // A rethrow after a suspending finally loses the stack trace: https://github.com/dotnet/fsharp/issues/20869
-            if not (isNull (box resource)) then
-                awaitUnitValueTask (resource.DisposeAsync())
-
-            match failure with
-            | null -> result
-            | failure ->
-                failure.Throw()
-                result
-
     /// <summary>The base class of the runtime-async cancellable task builders.</summary>
     /// <remarks>
     /// The builder checks the ambient token before each <c>let!</c>, <c>do!</c>, <c>return!</c>, and <c>and!</c>.
@@ -179,7 +118,7 @@ module RuntimeCancellableTaskBase =
                 resource: #IAsyncDisposableNull,
                 [<InlineIfLambda>] body: #IAsyncDisposableNull -> CancellationToken -> 'T
             ) : CancellationToken -> 'T =
-            fun ct -> RuntimeCancellableAwait.usingAsync resource (fun () -> body resource ct)
+            fun ct -> RuntimeAwait.usingAsync resource (fun () -> body resource ct)
 
         /// <summary>Runs the body for each element of the sequence.</summary>
         [<NoDynamicInvocation>]
@@ -206,7 +145,7 @@ module RuntimeCancellableTaskBase =
                     (sequence.GetAsyncEnumerator ct,
                      fun enumerator ct ->
                          while (ct.ThrowIfCancellationRequested()
-                                RuntimeCancellableAwait.awaitValueTask (enumerator.MoveNextAsync())) do
+                                RuntimeAwait.awaitValueTask (enumerator.MoveNextAsync())) do
                              ct.ThrowIfCancellationRequested()
                              body enumerator.Current ct)
                     ct
@@ -232,7 +171,7 @@ module RuntimeCancellableTaskBase =
             fun ct ->
                 ct.ThrowIfCancellationRequested()
                 let awaiter = withToken.Invoke ct
-                continuation (RuntimeCancellableAwait.awaitAwaiter awaiter) ct
+                continuation (RuntimeAwait.awaitAwaiter awaiter) ct
 
         /// <summary>Checks the token, awaits the operation, and then gives its result to the mapper.</summary>
         [<NoDynamicInvocation>]
@@ -251,7 +190,7 @@ module RuntimeCancellableTaskBase =
             fun ct ->
                 ct.ThrowIfCancellationRequested()
                 let awaiter = withToken.Invoke ct
-                mapper (RuntimeCancellableAwait.awaitAwaiter awaiter)
+                mapper (RuntimeAwait.awaitAwaiter awaiter)
 
         /// <summary>Checks the token, awaits the operation, and returns its result as the result of the computation.</summary>
         [<NoDynamicInvocation>]
@@ -270,7 +209,7 @@ module RuntimeCancellableTaskBase =
             fun ct ->
                 ct.ThrowIfCancellationRequested()
                 let awaiter = withToken.Invoke ct
-                RuntimeCancellableAwait.awaitAwaiter awaiter
+                RuntimeAwait.awaitAwaiter awaiter
 
         /// <summary>Combines two operations for <c>and!</c>.</summary>
         /// <remarks>
@@ -313,9 +252,9 @@ module RuntimeCancellableTaskBase =
                         let leftAwaiter = left.Invoke ct
                         let rightAwaiter = right.Invoke ct
                         ct.ThrowIfCancellationRequested()
-                        let leftResult = RuntimeCancellableAwait.awaitAwaiter leftAwaiter
+                        let leftResult = RuntimeAwait.awaitAwaiter leftAwaiter
                         ct.ThrowIfCancellationRequested()
-                        let rightResult = RuntimeCancellableAwait.awaitAwaiter rightAwaiter
+                        let rightResult = RuntimeAwait.awaitAwaiter rightAwaiter
                         struct (leftResult, rightResult)
                     )
 
@@ -339,7 +278,7 @@ module RuntimeCancellableTaskBase =
                         ct.ThrowIfCancellationRequested()
                         let leftResult = left.Invoke()
                         ct.ThrowIfCancellationRequested()
-                        let rightResult = RuntimeCancellableAwait.awaitAwaiter rightAwaiter
+                        let rightResult = RuntimeAwait.awaitAwaiter rightAwaiter
                         struct (leftResult, rightResult)
                     )
 
@@ -361,7 +300,7 @@ module RuntimeCancellableTaskBase =
                         ct.ThrowIfCancellationRequested()
                         let leftAwaiter = left.Invoke ct
                         ct.ThrowIfCancellationRequested()
-                        let leftResult = RuntimeCancellableAwait.awaitAwaiter leftAwaiter
+                        let leftResult = RuntimeAwait.awaitAwaiter leftAwaiter
                         ct.ThrowIfCancellationRequested()
                         let rightResult = right.Invoke()
                         struct (leftResult, rightResult)
@@ -401,7 +340,7 @@ module RuntimeCancellableTaskBase =
             member inline _.Source<'Awaiter, 'TResult when Awaiter<'Awaiter, 'TResult>>
                 (awaiter: 'Awaiter)
                 : Started<'TResult> =
-                RuntimeCancellableAwait.started awaiter
+                RuntimeAwait.started awaiter
 
             /// <summary>Gets the awaiter of the awaitable, and wraps it for the builder to await.</summary>
             [<NoDynamicInvocation; NoEagerConstraintApplication>]
@@ -409,7 +348,7 @@ module RuntimeCancellableTaskBase =
                 when Awaitable<'Awaitable, 'Awaiter, 'TResult>>
                 (awaitable: 'Awaitable)
                 : Started<'TResult> =
-                RuntimeCancellableAwait.started (Awaitable.GetAwaiter awaitable)
+                RuntimeAwait.started (Awaitable.GetAwaiter awaitable)
 
             /// <summary>Gives the ambient token to the function when the builder binds it.</summary>
             [<NoDynamicInvocation; NoEagerConstraintApplication>]
@@ -459,22 +398,22 @@ module RuntimeCancellableTaskBase =
             /// <summary>Gives the task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: Task<'T>) =
-                Started(fun () -> RuntimeCancellableAwait.awaitTask task)
+                Started(fun () -> RuntimeAwait.awaitTask task)
 
             /// <summary>Gives the task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: Task) =
-                Started(fun () -> RuntimeCancellableAwait.awaitUnitTask task)
+                Started(fun () -> RuntimeAwait.awaitUnitTask task)
 
             /// <summary>Gives the value task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: ValueTask<'T>) =
-                Started(fun () -> RuntimeCancellableAwait.awaitValueTask task)
+                Started(fun () -> RuntimeAwait.awaitValueTask task)
 
             /// <summary>Gives the value task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: ValueTask) =
-                Started(fun () -> RuntimeCancellableAwait.awaitUnitValueTask task)
+                Started(fun () -> RuntimeAwait.awaitUnitValueTask task)
 
             /// <summary>Starts the computation with the ambient token when the builder binds it.</summary>
             [<NoDynamicInvocation>]
@@ -595,9 +534,9 @@ module RuntimeCancellableTasks =
                                                 state.Owner <- null
                                                 state.Depth <- 0
 
-                                        RuntimeCancellableAwait.awaitTask next
+                                        RuntimeAwait.awaitTask next
                                     else
-                                        RuntimeCancellableAwait.awaitTask (
+                                        RuntimeAwait.awaitTask (
                                             RuntimeTailCallDriver<'T>.Drive(callee, ct)
                                         )
                                 | driver ->
@@ -647,8 +586,7 @@ module RuntimeCancellableTasks =
                 | :? RuntimeTailCallable<'T> as callee ->
                     RuntimeTailCallState.Current.Next <- box callee
                     Unchecked.defaultof<'T>
-                | _ ->
-                    RuntimeCancellableAwait.awaitAwaiter ((source.CancellableTask ct).GetAwaiter())
+                | _ -> RuntimeAwait.awaitAwaiter ((source.CancellableTask ct).GetAwaiter())
 
         /// <summary>Delegates to <c>ReturnFrom</c>.</summary>
         [<NoDynamicInvocation>]
