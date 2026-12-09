@@ -6,6 +6,7 @@ namespace IcedTasks
 module CancellableTaskBase =
     open System
     open System.Runtime.CompilerServices
+    open System.Runtime.ExceptionServices
     open System.Threading
     open System.Threading.Tasks
     open Microsoft.FSharp.Core
@@ -28,6 +29,14 @@ module CancellableTaskBase =
         [<DefaultValue(false)>]
         val mutable MethodBuilder: 'Builder
 
+        /// The exception of the code. The static path keeps it across the bounce before the completion.
+        [<DefaultValue(false)>]
+        val mutable Error: exn
+
+        /// True when this start cannot bounce. The static path keeps it across the bounces.
+        [<DefaultValue(false)>]
+        val mutable NoBounce: bool
+
         /// <summary>Throws a <see cref="T:System.OperationCanceledException" /> if this token has had cancellation requested.</summary>
         /// <exception cref="T:System.OperationCanceledException">The token has had cancellation requested.</exception>
         /// <exception cref="T:System.ObjectDisposedException">The associated <see cref="T:System.Threading.CancellationTokenSource" /> has been disposed.</exception>
@@ -49,6 +58,92 @@ module CancellableTaskBase =
     /// A special compiler-recognised delegate type for specifying blocks of cancellableTasks code with access to the state machine
     and CancellableTaskBaseCode<'TOverall, 'T, 'Builder> =
         ResumableCode<CancellableTaskBaseStateMachineData<'TOverall, 'Builder>, 'T>
+
+    /// The trampoline code of the cancellable state machines: the MoveNext body of the static path and
+    /// the resumption info of the dynamic path. It is the same as the code in ColdTaskTrampolinedCode,
+    /// but it uses CancellableTaskBaseStateMachineData, which keeps the IcedTasks 0.11.9 layout.
+    [<System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
+    module CancellableTaskTrampolinedCode =
+
+        /// Registers the state machine with the trampoline. The trampoline is passed by reference, so a
+        /// bounce does not allocate.
+        let inline awaitTrampoline () =
+            CancellableTaskBaseCode<'TOverall, unit, 'Builder>(fun sm ->
+                let mutable __stack_trampoline = Trampoline.current ()
+                MethodBuilder.AwaitOnCompleted(&sm.Data.MethodBuilder, &__stack_trampoline, &sm)
+                true
+            )
+
+        /// The MoveNext body of the static path. Run invokes it after `__resumeAt`. It runs `code` and
+        /// calls the trampoline hooks. When the trampoline lets it, it bounces before the start and
+        /// before the completion. It always returns true. Run ignores this value, so that MoveNext does
+        /// not end with a call to a unit function. The state that crosses a bounce is in the data fields,
+        /// not in local values. The compiler clears a hoisted local value at the end of its scope. Here,
+        /// that scope also ends when MoveNext suspends.
+        let inline moveNext
+            (code: CancellableTaskBaseCode<'TOverall, 'TOverall, 'Builder>)
+            : CancellableTaskBaseCode<'TOverall, bool, 'Builder> =
+            CancellableTaskBaseCode<'TOverall, bool, 'Builder>(fun sm ->
+                sm.Data.Error <- Unchecked.defaultof<_>
+                sm.Data.NoBounce <- not (Trampoline.started ())
+
+                let __stack_go1 =
+                    sm.Data.NoBounce
+                    || TrampolinedCode.yieldOnBindLimit(awaitTrampoline ()).Invoke(&sm)
+
+                if __stack_go1 then
+                    try
+                        let __stack_code_fin = code.Invoke(&sm)
+
+                        if __stack_code_fin then
+                            let __stack_go2 =
+                                sm.Data.NoBounce
+                                || TrampolinedCode
+                                    .yieldOnCompletionLimit(awaitTrampoline ())
+                                    .Invoke(&sm)
+
+                            if __stack_go2 then
+                                Trampoline.trust ()
+                                MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+                                Trampoline.clearTrust ()
+                    with exn ->
+                        sm.Data.Error <- exn
+
+                    if not (obj.ReferenceEquals(sm.Data.Error, null)) then
+                        let __stack_go2 =
+                            sm.Data.NoBounce
+                            || TrampolinedCode
+                                .yieldOnCompletionLimit(awaitTrampoline ())
+                                .Invoke(&sm)
+
+                        if __stack_go2 then
+                            ExceptionCache.trim sm.Data.Error sm.Data.NoBounce
+                            Trampoline.trust ()
+                            MethodBuilder.SetException(&sm.Data.MethodBuilder, sm.Data.Error)
+                            Trampoline.clearTrust ()
+
+                Trampoline.exited ()
+            )
+
+        /// The resumption info of one start on the dynamic path. A cold value can start many times, so
+        /// each start must call this function and use its own resumption info.
+        let inline newResumptionInfo
+            (initial: CancellableTaskBaseResumptionFunc<'TOverall, 'Builder>)
+            =
+            { new TrampolinedResumptionInfo<CancellableTaskBaseStateMachineData<'TOverall, 'Builder>>(initial) with
+                member _.Await(sm, awaiter) =
+                    let mutable awaiter = awaiter
+                    MethodBuilder.AwaitOnCompleted(&sm.Data.MethodBuilder, &awaiter, &sm)
+
+                member _.SetResult(sm) =
+                    MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+
+                member _.SetException(sm, error) =
+                    MethodBuilder.SetException(&sm.Data.MethodBuilder, error)
+
+                member _.SetStateMachine(sm, state) =
+                    MethodBuilder.SetStateMachine(&sm.Data.MethodBuilder, state)
+            }
 
     /// <summary>
     /// Contains methods to build TaskLikes using the F# computation expression syntax
@@ -213,7 +308,7 @@ module CancellableTaskBase =
                     continuation:
                         ('TResult1 -> CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder>)
                 ) : bool =
-                sm.Data.ThrowIfCancellationRequested()
+                sm.Data.CancellationToken.ThrowIfCancellationRequested()
 
                 let mutable awaiter = getAwaiter sm.Data.CancellationToken
 
@@ -257,7 +352,7 @@ module CancellableTaskBase =
                 CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder>(fun sm ->
                     if __useResumableCode then
                         //-- RESUMABLE CODE START
-                        sm.Data.ThrowIfCancellationRequested()
+                        sm.Data.CancellationToken.ThrowIfCancellationRequested()
                         // Get an awaiter from the Awaiter
                         let mutable awaiter = getAwaiter sm.Data.CancellationToken
 
@@ -266,7 +361,8 @@ module CancellableTaskBase =
                         if not (Awaiter.IsCompleted awaiter) then
                             // This will yield with __stack_yield_fin = false
                             // This will resume with __stack_yield_fin = true
-                            let __stack_yield_fin = ResumableCode.Yield().Invoke(&sm)
+                            let __stack_yield_fin = TrampolinedCode.yieldForAwait().Invoke(&sm)
+
                             __stack_fin <- __stack_yield_fin
 
                         if __stack_fin then
@@ -310,7 +406,7 @@ module CancellableTaskBase =
             member inline this.BindReturn
                 (
                     [<InlineIfLambda>] getAwaiter: CancellationToken -> 'Awaiter,
-                    mapper: 'TResult1 -> 'TResult2
+                    [<InlineIfLambda>] mapper: 'TResult1 -> 'TResult2
                 ) : CancellableTaskBaseCode<_, _, _> =
                 this.Bind((fun ct -> getAwaiter ct), (fun v -> this.Return(mapper v)))
 
@@ -325,7 +421,7 @@ module CancellableTaskBase =
                 when Awaitable<'Awaitable, 'Awaiter, 'TResult1>>
                 ([<InlineIfLambda>] cancellableAwaitable: CancellationToken -> 'Awaitable)
                 : CancellationToken -> 'Awaiter =
-                (fun ct -> Awaitable.GetAwaiter(cancellableAwaitable ct))
+                (fun ct -> Awaitable.GetAwaiter(TrampolinedStart.bind cancellableAwaitable ct))
 
 
             /// <summary>Allows the computation expression to turn other types into CancellationToken -> 'Awaiter</summary>
@@ -338,7 +434,7 @@ module CancellableTaskBase =
                 when Awaitable<'Awaitable, 'Awaiter, 'TResult1>>
                 ([<InlineIfLambda>] coldAwaitable: unit -> 'Awaitable)
                 : CancellationToken -> 'Awaiter =
-                (fun ct -> Awaitable.GetAwaiter(coldAwaitable ()))
+                (fun ct -> Awaitable.GetAwaiter(TrampolinedStart.bind coldAwaitable ()))
 
             /// <summary>
             /// The entry point for the dynamic implementation of the corresponding operation. Do not use directly, only used when executing quotations that involve tasks or other reflective execution of F# code.
@@ -356,23 +452,26 @@ module CancellableTaskBase =
                     continuation:
                         ('TResult1 -> CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder>)
                 ) : bool =
-                sm.Data.ThrowIfCancellationRequested()
+                sm.Data.CancellationToken.ThrowIfCancellationRequested()
                 let mutable awaiter = awaiter
-
-                let cont =
-                    (CancellableTaskBaseResumptionFunc<'TOverall, 'Builder>(fun sm ->
-                        let result = Awaiter.GetResult awaiter
-                        (continuation result).Invoke(&sm)
-                    ))
 
                 // shortcut to continue immediately
                 if Awaiter.IsCompleted awaiter then
-                    cont.Invoke(&sm)
+                    (Awaiter.GetResult awaiter
+                     |> continuation)
+                        .Invoke(&sm)
                 else
+                    let resumptionFunc =
+                        CancellableTaskBaseResumptionFunc(fun sm ->
+                            let result = Awaiter.GetResult awaiter
+                            (continuation result).Invoke(&sm)
+                        )
+
+                    sm.ResumptionDynamicInfo.ResumptionFunc <- resumptionFunc
+
                     sm.ResumptionDynamicInfo.ResumptionData <-
                         (awaiter :> ICriticalNotifyCompletion)
 
-                    sm.ResumptionDynamicInfo.ResumptionFunc <- cont
                     false
 
 
@@ -441,7 +540,8 @@ module CancellableTaskBase =
                         if not (Awaiter.IsCompleted awaiter) then
                             // This will yield with __stack_yield_fin = false
                             // This will resume with __stack_yield_fin = true
-                            let __stack_yield_fin = ResumableCode.Yield().Invoke(&sm)
+                            let __stack_yield_fin = TrampolinedCode.yieldForAwait().Invoke(&sm)
+
                             __stack_fin <- __stack_yield_fin
 
                         if __stack_fin then
@@ -490,7 +590,7 @@ module CancellableTaskBase =
                 CancellableTaskBaseCode<'TOverall, 'TResult2, 'Builder>(fun sm ->
                     if __useResumableCode then
                         //-- RESUMABLE CODE START
-                        sm.Data.ThrowIfCancellationRequested()
+                        sm.Data.CancellationToken.ThrowIfCancellationRequested()
                         // Get an awaiter from the Awaiter
                         let mutable awaiter = awaiter
 
@@ -499,7 +599,8 @@ module CancellableTaskBase =
                         if not (Awaiter.IsCompleted awaiter) then
                             // This will yield with __stack_yield_fin = false
                             // This will resume with __stack_yield_fin = true
-                            let __stack_yield_fin = ResumableCode.Yield().Invoke(&sm)
+                            let __stack_yield_fin = TrampolinedCode.yieldForAwait().Invoke(&sm)
+
                             __stack_fin <- __stack_yield_fin
 
                         if __stack_fin then
@@ -711,7 +812,9 @@ module CancellableTaskBase =
             member inline _.Source
                 ([<InlineIfLambda>] coldTask: unit -> Task<'T>)
                 : CancellationToken -> Awaiter<TaskAwaiter<'T>, 'T> =
-                (fun (ct: CancellationToken) -> Awaitable.GetTaskAwaiter(coldTask ()))
+                (fun (ct: CancellationToken) ->
+                    Awaitable.GetTaskAwaiter(TrampolinedStart.bind coldTask ())
+                )
 
             /// <summary>Allows the computation expression to turn other types into CancellationToken -> 'Awaiter</summary>
             ///
@@ -731,7 +834,7 @@ module CancellableTaskBase =
             member inline _.Source
                 ([<InlineIfLambda>] cancellableTask: CancellationToken -> Task<'T>)
                 : CancellationToken -> Awaiter<TaskAwaiter<'T>, 'T> =
-                (fun ct -> Awaitable.GetTaskAwaiter(cancellableTask ct))
+                (fun ct -> Awaitable.GetTaskAwaiter(TrampolinedStart.bind cancellableTask ct))
 
             /// <summary>Allows the computation expression to turn other types into CancellationToken -> 'Awaiter</summary>
             ///
@@ -762,7 +865,7 @@ module CancellableTaskBase =
             member inline internal x.TryFinallyAsync
                 (
                     computation: CancellableTaskBaseCode<'TOverall, 'T, 'Builder>,
-                    compensation: unit -> 'Awaitable
+                    [<InlineIfLambda>] compensation: unit -> 'Awaitable
                 ) : CancellableTaskBaseCode<'TOverall, 'T, 'Builder> =
                 ResumableCode.TryFinallyAsync(
                     computation,

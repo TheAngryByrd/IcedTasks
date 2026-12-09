@@ -56,7 +56,7 @@ flowchart LR
 
 ## Tests
 
-`tests/IcedTasks.Tests.RuntimeAsync` (`net11.0`, defines `TEST_RUNTIME_ASYNC`) links the suites for `task`, `backgroundTask`, `valueTask`, `coldTask`, `cancellableTask`, and `cancellableValueTask`. Each linked file opens the runtime namespace under `#if TEST_RUNTIME_ASYNC`, so the same tests run against the runtime builders. `tests/IcedTasks.Tests.RuntimeAsync/RuntimeTaskTests.fs` adds the runtime-only tests, including the cancellable rules above, and a reflection test that each linked module compiles with the runtime builders. The other tests: the `Async` flag, start order with a deadline, token checks on the `Bind` and `BindReturn` paths, the `DisposeAsync` outcome matrix, and the background escape.
+`tests/IcedTasks.Tests.RuntimeAsync` (`net11.0`, defines `TEST_RUNTIME_ASYNC`) links the suites for `task`, `backgroundTask`, `valueTask`, `coldTask`, `cancellableTask`, and `cancellableValueTask`. Each linked file opens the runtime namespace under `#if TEST_RUNTIME_ASYNC`, so the same tests run against the runtime builders. `tests/IcedTasks.Tests.RuntimeAsync/RuntimeTaskTests.fs` adds the runtime-only tests, including the cancellable rules above, and a reflection test that each linked module compiles with the runtime builders. The linked `coldTask`, `cancellableTask`, and `cancellableValueTask` suites do not register their `recursionTests` list under `TEST_RUNTIME_ASYNC`. The runtime builders have no trampoline, so a deep recursion overflows the stack and stops the test process. The other tests: the `Async` flag, start order with a deadline, token checks on the `Bind` and `BindReturn` paths, the `DisposeAsync` outcome matrix, and the background escape.
 
 ## Lessons
 

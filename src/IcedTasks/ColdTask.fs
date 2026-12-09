@@ -39,6 +39,14 @@ module ColdTasks =
         [<DefaultValue(false)>]
         val mutable MethodBuilder: AsyncTaskMethodBuilder<'T>
 
+        /// The exception of the code. The static path keeps it across the bounce before the completion.
+        [<DefaultValue(false)>]
+        val mutable Error: exn
+
+        /// True when this start cannot bounce. The static path keeps it across the bounces.
+        [<DefaultValue(false)>]
+        val mutable NoBounce: bool
+
     /// This is used by the compiler as a template for creating state machine structs
     and ColdTaskStateMachine<'TOverall> = ResumableStateMachine<ColdTaskStateMachineData<'TOverall>>
     /// Represents the runtime continuation of a ColdTask state machine created dynamically
@@ -50,6 +58,89 @@ module ColdTasks =
 
     /// A special compiler-recognised delegate type for specifying blocks of ColdTask code with access to the state machine
     and ColdTaskCode<'TOverall, 'T> = ResumableCode<ColdTaskStateMachineData<'TOverall>, 'T>
+
+    /// The trampoline code of the coldTask state machine: the MoveNext body of the static path and the
+    /// resumption info of the dynamic path. CancellableTaskTrampolinedCode has the same code for
+    /// CancellableTaskBaseStateMachineData. Each data type keeps the IcedTasks 0.11.9 layout, so each
+    /// type has its own copy.
+    [<System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
+    module ColdTaskTrampolinedCode =
+
+        /// Registers the state machine with the trampoline. The trampoline is passed by reference, so a
+        /// bounce does not allocate.
+        let inline awaitTrampoline () =
+            ColdTaskCode<'T, unit>(fun sm ->
+                let mutable __stack_trampoline = Trampoline.current ()
+                MethodBuilder.AwaitOnCompleted(&sm.Data.MethodBuilder, &__stack_trampoline, &sm)
+                true
+            )
+
+        /// The MoveNext body of the static path. Run invokes it after `__resumeAt`. It runs `code` and
+        /// calls the trampoline hooks. When the trampoline lets it, it bounces before the start and
+        /// before the completion. It always returns true. Run ignores this value, so that MoveNext does
+        /// not end with a call to a unit function. The state that crosses a bounce is in the data fields,
+        /// not in local values. The compiler clears a hoisted local value at the end of its scope. Here,
+        /// that scope also ends when MoveNext suspends.
+        let inline moveNext (code: ColdTaskCode<'T, 'T>) : ColdTaskCode<'T, bool> =
+            ColdTaskCode<'T, bool>(fun sm ->
+                sm.Data.Error <- Unchecked.defaultof<_>
+                sm.Data.NoBounce <- not (Trampoline.started ())
+
+                let __stack_go1 =
+                    sm.Data.NoBounce
+                    || TrampolinedCode.yieldOnBindLimit(awaitTrampoline ()).Invoke(&sm)
+
+                if __stack_go1 then
+                    try
+                        let __stack_code_fin = code.Invoke(&sm)
+
+                        if __stack_code_fin then
+                            let __stack_go2 =
+                                sm.Data.NoBounce
+                                || TrampolinedCode
+                                    .yieldOnCompletionLimit(awaitTrampoline ())
+                                    .Invoke(&sm)
+
+                            if __stack_go2 then
+                                Trampoline.trust ()
+                                MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+                                Trampoline.clearTrust ()
+                    with exn ->
+                        sm.Data.Error <- exn
+
+                    if not (obj.ReferenceEquals(sm.Data.Error, null)) then
+                        let __stack_go2 =
+                            sm.Data.NoBounce
+                            || TrampolinedCode
+                                .yieldOnCompletionLimit(awaitTrampoline ())
+                                .Invoke(&sm)
+
+                        if __stack_go2 then
+                            ExceptionCache.trim sm.Data.Error sm.Data.NoBounce
+                            Trampoline.trust ()
+                            MethodBuilder.SetException(&sm.Data.MethodBuilder, sm.Data.Error)
+                            Trampoline.clearTrust ()
+
+                Trampoline.exited ()
+            )
+
+        /// The resumption info of one start on the dynamic path. A cold value can start many times, so
+        /// each start must call this function and use its own resumption info.
+        let inline newResumptionInfo (initial: ColdTaskResumptionFunc<'T>) =
+            { new TrampolinedResumptionInfo<ColdTaskStateMachineData<'T>>(initial) with
+                member _.Await(sm, awaiter) =
+                    let mutable awaiter = awaiter
+                    MethodBuilder.AwaitOnCompleted(&sm.Data.MethodBuilder, &awaiter, &sm)
+
+                member _.SetResult(sm) =
+                    MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+
+                member _.SetException(sm, error) =
+                    MethodBuilder.SetException(&sm.Data.MethodBuilder, error)
+
+                member _.SetStateMachine(sm, state) =
+                    MethodBuilder.SetStateMachine(&sm.Data.MethodBuilder, state)
+            }
 
     /// Contains the coldTask computation expression builder.
     type ColdTaskBuilderBase() =
@@ -119,7 +210,7 @@ module ColdTasks =
         ///
         /// <returns>An ColdTask that behaves similarly to a while loop when run.</returns>
         member inline _.While
-            (guard: unit -> bool, body: ColdTaskCode<'TOverall, unit>)
+            ([<InlineIfLambda>] guard: unit -> bool, body: ColdTaskCode<'TOverall, unit>)
             : ColdTaskCode<'TOverall, unit> =
             ResumableCode.While(guard, body)
 
@@ -158,7 +249,7 @@ module ColdTasks =
         /// <returns>An ColdTask that executes computation and compensation afterwards or
         /// when an exception is raised.</returns>
         member inline _.TryFinally
-            (body: ColdTaskCode<'TOverall, 'T>, compensation: unit -> unit)
+            (body: ColdTaskCode<'TOverall, 'T>, [<InlineIfLambda>] compensation: unit -> unit)
             : ColdTaskCode<'TOverall, 'T> =
             ResumableCode.TryFinally(
                 body,
@@ -203,7 +294,7 @@ module ColdTasks =
         /// <returns>An ColdTask that executes computation and compensation afterwards or
         /// when an exception is raised.</returns>
         member inline internal this.TryFinallyAsync
-            (body: ColdTaskCode<'TOverall, 'T>, compensation: unit -> ValueTask)
+            (body: ColdTaskCode<'TOverall, 'T>, [<InlineIfLambda>] compensation: unit -> ValueTask)
             : ColdTaskCode<'TOverall, 'T> =
             ResumableCode.TryFinallyAsync(
                 body,
@@ -214,7 +305,8 @@ module ColdTasks =
                         let mutable awaiter = Awaitable.GetAwaiter __stack_vtask
 
                         if not (Awaiter.IsCompleted awaiter) then
-                            let __stack_yield_fin = ResumableCode.Yield().Invoke(&sm)
+                            let __stack_yield_fin = TrampolinedCode.yieldForAwait().Invoke(&sm)
+
                             __stack_condition_fin <- __stack_yield_fin
 
                         if __stack_condition_fin then
@@ -291,44 +383,16 @@ module ColdTasks =
         /// </summary>
         static member inline RunDynamic(code: ColdTaskCode<'T, 'T>) : ColdTask<'T> =
 
-            let initialResumptionFunc = ColdTaskResumptionFunc<'T>(fun sm -> code.Invoke(&sm))
+            let initialResumptionFunc = ColdTaskResumptionFunc<'T>(fun sm -> code.Invoke &sm)
 
-            let newResumptionInfo () =
-                { new ColdTaskResumptionDynamicInfo<'T>(initialResumptionFunc) with
-                    member info.MoveNext(sm) =
-                        let mutable savedExn = null
 
-                        try
-                            sm.ResumptionDynamicInfo.ResumptionData <- null
-                            let step = info.ResumptionFunc.Invoke(&sm)
-
-                            if step then
-                                sm.Data.MethodBuilder.SetResult(sm.Data.Result)
-                            else
-                                match sm.ResumptionDynamicInfo.ResumptionData with
-                                | :? ICriticalNotifyCompletion as awaiter ->
-                                    let mutable awaiter = awaiter
-                                    // assert not (isNull awaiter)
-                                    MethodBuilder.AwaitOnCompleted(
-                                        &sm.Data.MethodBuilder,
-                                        &awaiter,
-                                        &sm
-                                    )
-                                | awaiter -> assert not (isNull awaiter)
-                        with exn ->
-                            savedExn <- exn
-                        // Run SetException outside the stack unwind, see https://github.com/dotnet/roslyn/issues/26567
-                        match savedExn with
-                        | null -> ()
-                        | exn -> sm.Data.MethodBuilder.SetException exn
-
-                    member _.SetStateMachine(sm, state) =
-                        sm.Data.MethodBuilder.SetStateMachine(state)
-                }
-
-            fun () ->
+            TrampolinedStart.create
+            <| fun () ->
                 let mutable sm = ColdTaskStateMachine<'T>()
-                sm.ResumptionDynamicInfo <- newResumptionInfo ()
+
+                sm.ResumptionDynamicInfo <-
+                    ColdTaskTrampolinedCode.newResumptionInfo initialResumptionFunc
+
                 sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
                 sm.Data.MethodBuilder.Start(&sm)
                 sm.Data.MethodBuilder.Task
@@ -338,22 +402,11 @@ module ColdTasks =
             if __useResumableCode then
                 __stateMachine<ColdTaskStateMachineData<'T>, ColdTask<'T>>
                     (MoveNextMethodImpl<_>(fun sm ->
-                        //-- RESUMABLE CODE START
                         __resumeAt sm.ResumptionPoint
-                        let mutable __stack_exn = null
+                        let __stack_fin = ColdTaskTrampolinedCode.moveNext(code).Invoke(&sm)
 
-                        try
-                            let __stack_code_fin = code.Invoke(&sm)
-
-                            if __stack_code_fin then
-                                sm.Data.MethodBuilder.SetResult(sm.Data.Result)
-                        with exn ->
-                            __stack_exn <- exn
-                        // Run SetException outside the stack unwind, see https://github.com/dotnet/roslyn/issues/26567
-                        match __stack_exn with
-                        | null -> ()
-                        | exn -> sm.Data.MethodBuilder.SetException exn
-                    //-- RESUMABLE CODE END
+                        __stack_fin
+                        |> ignore
                     ))
                     (SetStateMachineMethodImpl<_>(fun sm state ->
                         sm.Data.MethodBuilder.SetStateMachine(state)
@@ -361,11 +414,12 @@ module ColdTasks =
                     (AfterCode<_, _>(fun sm ->
                         let sm = sm
 
-                        fun () ->
+                        TrampolinedStart.create (fun () ->
                             let mutable sm = sm
                             sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
                             sm.Data.MethodBuilder.Start(&sm)
                             sm.Data.MethodBuilder.Task
+                        )
                     ))
             else
                 ColdTaskBuilder.RunDynamic(code)
@@ -388,7 +442,8 @@ module ColdTasks =
                 ColdTaskBuilder.RunDynamic(code)
             else
 
-                fun () -> Task.Run<'T>(fun () -> ColdTaskBuilder.RunDynamic (code) ())
+                TrampolinedStart.create
+                <| fun () -> Task.Run<'T>(fun () -> ColdTaskBuilder.RunDynamic (code) ())
 
         /// <summary>
         /// Hosts the task code in a state machine and starts the task, executing in the threadpool using Task.Run
@@ -397,27 +452,18 @@ module ColdTasks =
             if __useResumableCode then
                 __stateMachine<ColdTaskStateMachineData<'T>, ColdTask<'T>>
                     (MoveNextMethodImpl<_>(fun sm ->
-                        //-- RESUMABLE CODE START
                         __resumeAt sm.ResumptionPoint
-                        let mutable __stack_exn = null
+                        let __stack_fin = ColdTaskTrampolinedCode.moveNext(code).Invoke(&sm)
 
-                        try
-                            let __stack_code_fin = code.Invoke(&sm)
-
-                            if __stack_code_fin then
-                                sm.Data.MethodBuilder.SetResult(sm.Data.Result)
-                        with exn ->
-                            __stack_exn <- exn
-                        // Run SetException outside the stack unwind, see https://github.com/dotnet/roslyn/issues/26567
-                        match __stack_exn with
-                        | null -> ()
-                        | exn -> sm.Data.MethodBuilder.SetException exn
-                    //-- RESUMABLE CODE END
+                        __stack_fin
+                        |> ignore
                     ))
                     (SetStateMachineMethodImpl<_>(fun sm state ->
                         sm.Data.MethodBuilder.SetStateMachine(state)
                     ))
                     (AfterCode<_, ColdTask<'T>>(fun sm ->
+                        let sm = sm
+
                         // backgroundTask { .. } escapes to a background thread where necessary
                         // See spec of ConfigureAwait(false) at https://devblogs.microsoft.com/dotnet/configureawait-faq/
                         if
@@ -426,21 +472,26 @@ module ColdTasks =
                         then
                             let sm = sm // copy
 
-                            fun () ->
+                            TrampolinedStart.create (fun () ->
                                 let mutable sm = sm
+
                                 sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
+
                                 sm.Data.MethodBuilder.Start(&sm)
                                 sm.Data.MethodBuilder.Task
+                            )
                         else
-                            let sm = sm // copy
 
-                            fun () ->
+                            TrampolinedStart.create (fun () ->
                                 Task.Run<'T>(fun () ->
                                     let mutable sm = sm // host local mutable copy of contents of state machine on this thread pool thread
+
                                     sm.Data.MethodBuilder <- AsyncTaskMethodBuilder<'T>.Create()
+
                                     sm.Data.MethodBuilder.Start(&sm)
                                     sm.Data.MethodBuilder.Task
                                 )
+                            )
                     ))
             else
                 BackgroundColdTaskBuilder.RunDynamic(code)
@@ -473,26 +524,27 @@ module ColdTasks =
                 when Awaiter<'Awaiter, 'TResult1>>
                 (
                     sm: byref<_>,
-                    getAwaiter: unit -> 'Awaiter,
+                    [<InlineIfLambda>] getAwaiter: unit -> 'Awaiter,
                     continuation: ('TResult1 -> ColdTaskCode<'TOverall, 'TResult2>)
                 ) : bool =
-
                 let mutable awaiter = getAwaiter ()
 
-                let cont =
-                    (ColdTaskResumptionFunc<'TOverall>(fun sm ->
-                        let result = Awaiter.GetResult awaiter
-                        (continuation result).Invoke(&sm)
-                    ))
-
-                // shortcut to continue immediately
                 if Awaiter.IsCompleted awaiter then
-                    cont.Invoke(&sm)
+                    (Awaiter.GetResult awaiter
+                     |> continuation)
+                        .Invoke(&sm)
                 else
+                    let resumptionFunc =
+                        ColdTaskResumptionFunc(fun sm ->
+                            let result = Awaiter.GetResult awaiter
+                            (continuation result).Invoke(&sm)
+                        )
+
+                    sm.ResumptionDynamicInfo.ResumptionFunc <- resumptionFunc
+
                     sm.ResumptionDynamicInfo.ResumptionData <-
                         (awaiter :> ICriticalNotifyCompletion)
 
-                    sm.ResumptionDynamicInfo.ResumptionFunc <- cont
                     false
 
 
@@ -511,29 +563,24 @@ module ColdTasks =
             member inline _.Bind<'TResult1, 'TResult2, 'Awaiter, 'TOverall
                 when Awaiter<'Awaiter, 'TResult1>>
                 (
-                    getAwaiter: unit -> 'Awaiter,
+                    [<InlineIfLambda>] getAwaiter: unit -> 'Awaiter,
                     continuation: ('TResult1 -> ColdTaskCode<'TOverall, 'TResult2>)
                 ) : ColdTaskCode<'TOverall, 'TResult2> =
 
                 ColdTaskCode<'TOverall, _>(fun sm ->
                     if __useResumableCode then
-                        //-- RESUMABLE CODE START
                         let mutable awaiter = getAwaiter ()
 
-                        let mutable __stack_fin = true
-
-                        if not (Awaiter.IsCompleted awaiter) then
-                            // This will yield with __stack_yield_fin = false
-                            // This will resume with __stack_yield_fin = true
-                            let __stack_yield_fin = ResumableCode.Yield().Invoke(&sm)
-                            __stack_fin <- __stack_yield_fin
-
-                        if __stack_fin then
-                            let result = Awaiter.GetResult awaiter
-                            (continuation result).Invoke(&sm)
+                        if Awaiter.IsCompleted awaiter then
+                            continuation(Awaiter.GetResult awaiter).Invoke(&sm)
                         else
-                            sm.Data.MethodBuilder.AwaitUnsafeOnCompleted(&awaiter, &sm)
-                            false
+                            let __stack_yield_fin = TrampolinedCode.yieldForAwait().Invoke(&sm)
+
+                            if __stack_yield_fin then
+                                continuation(Awaiter.GetResult awaiter).Invoke(&sm)
+                            else
+                                sm.Data.MethodBuilder.AwaitUnsafeOnCompleted(&awaiter, &sm)
+                                false
                     else
                         ColdTaskBuilderBase.BindDynamic<'TResult1, 'TResult2, 'Awaiter, 'TOverall>(
                             &sm,
@@ -554,14 +601,14 @@ module ColdTasks =
             [<NoEagerConstraintApplication>]
             member inline this.ReturnFrom<'TResult1, 'TResult2, 'Awaiter, 'TOverall
                 when Awaiter<'Awaiter, 'TResult1>>
-                (getAwaiter: unit -> 'Awaiter)
+                ([<InlineIfLambda>] getAwaiter: unit -> 'Awaiter)
                 : ColdTaskCode<_, _> =
                 this.Bind((fun () -> getAwaiter ()), (fun v -> this.Return v))
 
             [<NoEagerConstraintApplication>]
             member inline this.BindReturn<'TResult1, 'TResult2, 'Awaiter, 'TOverall
                 when Awaiter<'Awaiter, 'TResult1>>
-                (getAwaiter: unit -> 'Awaiter, f)
+                ([<InlineIfLambda>] getAwaiter: unit -> 'Awaiter, f)
                 : ColdTaskCode<'TResult2, 'TResult2> =
                 this.Bind((fun () -> getAwaiter ()), (fun v -> this.Return(f v)))
 
@@ -586,7 +633,7 @@ module ColdTasks =
             [<NoEagerConstraintApplication>]
             member inline _.Source<'TResult1, 'TResult2, 'Awaiter, 'TOverall
                 when Awaiter<'Awaiter, 'TResult1>>
-                (getAwaiter: unit -> 'Awaiter)
+                ([<InlineIfLambda>] getAwaiter: unit -> 'Awaiter)
                 : unit -> 'Awaiter =
                 getAwaiter
 
@@ -709,7 +756,7 @@ module ColdTasks =
             ///
             /// <returns>unit -> 'Awaiter</returns>
             member inline _.Source([<InlineIfLambda>] task: ColdTask<'TResult1>) =
-                (fun () -> (task ()).GetAwaiter())
+                (fun () -> (TrampolinedStart.bind task ()).GetAwaiter())
 
             /// <summary>Allows the computation expression to turn other types into unit -> 'Awaiter</summary>
             ///
@@ -861,8 +908,7 @@ module ColdTasks =
         let inline toUnit ([<InlineIfLambda>] coldTask: ColdTask<_>) : ColdTask =
             fun () -> coldTask () :> Task
 
-        let inline internal getAwaiter ([<InlineIfLambda>] ctask: ColdTask<_>) =
-            fun () -> (ctask ()).GetAwaiter()
+        let inline internal getAwaiter (ctask: ColdTask<_>) = fun () -> (ctask ()).GetAwaiter()
 
     /// <exclude />
     [<AutoOpen>]
