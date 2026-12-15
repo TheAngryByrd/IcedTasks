@@ -45,7 +45,7 @@ flowchart TD
     file -->|"Compile Include link"| ns20["NS20"]
     file -->|"Compile Include link"| ns21["NS21"]
     pool["Pooling*Tests.fs"] --> main
-    main -->|"net10.0 run"| lib9["lib net9.0 build, nearest TFM"]
+    main -->|"net10.0 run"| lib10["lib net10.0 build, nearest TFM"]
     main -->|"net11.0 run"| lib11["lib net11.0 build, nearest TFM"]
     ns20 --> lib20["lib netstandard2.0 build"]
     ns21 --> lib21["lib netstandard2.1 build"]

@@ -30,7 +30,6 @@ field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::HandbackFlow: IcedTas
 field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::Next: System.Object
 field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::Owner: System.Object
 field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::Step: System.Int64
-field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::Suspended: System.Boolean
 field IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1::Body: Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>
 method IcedTasks.CancellableTaskSource::static ToAwaiter<T:0:>(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>) : Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Runtime.CompilerServices.TaskAwaiter<T>> []
 method IcedTasks.CancellableTaskSource`1::ToString() : System.String []
@@ -136,9 +135,9 @@ method IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks+RuntimeCancellable
 method IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks+RuntimeCancellableTaskBuilder::SourceCancellableTask<T:0:>(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>) : IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskSource<T> []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks+RuntimeCancellableValueTaskBuilder::Run<T:0:>(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,T>) : Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.ValueTask<T>> []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks+RuntimeCancellableValueTaskBuilder::Source<T:0:>(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.ValueTask<T>>) : IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase+WithToken<System.Runtime.CompilerServices.ValueTaskAwaiter<T>> []
-method IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallDriver`1::HandOver(IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable<T>,System.Int64) : System.Void []
+method IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallDriver`1::HandOver(IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable<T>,System.Int64&) : System.Void []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallDriver`1::static Drive(IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable<T>,System.Threading.CancellationToken) : System.Threading.Tasks.Task<T> []
-method IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::static Suspending() : System.Void []
+method IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState::EnterStep(System.Int64&) : System.Void []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1::Invoke(System.Threading.CancellationToken) : System.Threading.Tasks.Task<T> []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+HighPriority::static RuntimeTaskBuilderBase.Source(IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeTaskBuilderBase,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.Unit,System.Threading.Tasks.Task>) : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+Started<Microsoft.FSharp.Core.Unit> [CompilationArgumentCountsAttribute([1,1])]
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+HighPriority::static RuntimeTaskBuilderBase.Source(IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeTaskBuilderBase,System.Threading.Tasks.Task) : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+Started<Microsoft.FSharp.Core.Unit> [CompilationArgumentCountsAttribute([1,1])]
@@ -160,10 +159,6 @@ method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+LowestPriority::static Run
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+LowestPriority::static RuntimeTaskBuilderBase.Source<Awaiter:0:System.Runtime.CompilerServices.ICriticalNotifyCompletion;TResult:0:>(IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeTaskBuilderBase,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.Unit,Awaiter>) : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+Started<TResult> [CompilationArgumentCountsAttribute([1,1])]
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static awaitAwaiter$W<Awaiter:0:System.Runtime.CompilerServices.ICriticalNotifyCompletion;TResult:0:>(Microsoft.FSharp.Core.FSharpFunc<Awaiter,TResult>,Microsoft.FSharp.Core.FSharpFunc<Awaiter,System.Boolean>,Awaiter) : TResult []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static awaitAwaiter<Awaiter:0:System.Runtime.CompilerServices.ICriticalNotifyCompletion;TResult:0:>(Awaiter) : TResult []
-method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static awaitTask<T:0:>(System.Threading.Tasks.Task<T>) : T []
-method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static awaitUnitTask(System.Threading.Tasks.Task) : System.Void []
-method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static awaitUnitValueTask(System.Threading.Tasks.ValueTask) : System.Void []
-method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static awaitValueTask<T:0:>(System.Threading.Tasks.ValueTask<T>) : T []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static started$W<Awaiter:0:System.Runtime.CompilerServices.ICriticalNotifyCompletion;TResult:0:>(Microsoft.FSharp.Core.FSharpFunc<Awaiter,TResult>,Microsoft.FSharp.Core.FSharpFunc<Awaiter,System.Boolean>,Awaiter) : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+Started<TResult> []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static started<Awaiter:0:System.Runtime.CompilerServices.ICriticalNotifyCompletion;TResult:0:>(Awaiter) : IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+Started<TResult> []
 method IcedTasks.Polyfill.RuntimeTask.RuntimeTaskBase+RuntimeAwait::static usingAsync<Resource:0:System.IAsyncDisposable;T:0:>(Resource,Microsoft.FSharp.Core.FSharpFunc<Microsoft.FSharp.Core.Unit,T>) : T [CompilationArgumentCountsAttribute([1,1])]

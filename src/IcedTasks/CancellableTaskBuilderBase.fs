@@ -30,7 +30,7 @@ module CancellableTaskBase =
 #if NET10_0_OR_GREATER
 
         /// <summary>A copy of the method builder of the first step in a tail-call chain.</summary>
-        /// <remarks>Used only when <c>IsTailCall</c> is true.</remarks>
+        /// <remarks>The first step sets the promise at handover. Each later step passes it on or completes it.</remarks>
         [<DefaultValue(false)>]
         val mutable TailCallPromise: 'Builder
 

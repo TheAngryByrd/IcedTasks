@@ -145,7 +145,7 @@ module RuntimeCancellableTaskBase =
                     (sequence.GetAsyncEnumerator ct,
                      fun enumerator ct ->
                          while (ct.ThrowIfCancellationRequested()
-                                RuntimeAwait.awaitValueTask (enumerator.MoveNextAsync())) do
+                                AsyncHelpers.Await(enumerator.MoveNextAsync())) do
                              ct.ThrowIfCancellationRequested()
                              body enumerator.Current ct)
                     ct
@@ -398,22 +398,22 @@ module RuntimeCancellableTaskBase =
             /// <summary>Gives the task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: Task<'T>) =
-                Started(fun () -> RuntimeAwait.awaitTask task)
+                Started(fun () -> AsyncHelpers.Await task)
 
             /// <summary>Gives the task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: Task) =
-                Started(fun () -> RuntimeAwait.awaitUnitTask task)
+                Started(fun () -> AsyncHelpers.Await task)
 
             /// <summary>Gives the value task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: ValueTask<'T>) =
-                Started(fun () -> RuntimeAwait.awaitValueTask task)
+                Started(fun () -> AsyncHelpers.Await task)
 
             /// <summary>Gives the value task to the builder, which awaits it with <c>AsyncHelpers.Await</c>.</summary>
             [<NoDynamicInvocation>]
             member inline _.Source(task: ValueTask) =
-                Started(fun () -> RuntimeAwait.awaitUnitValueTask task)
+                Started(fun () -> AsyncHelpers.Await task)
 
             /// <summary>Starts the computation with the ambient token when the builder binds it.</summary>
             [<NoDynamicInvocation>]
@@ -498,7 +498,11 @@ module RuntimeCancellableTasks =
                         let owned = Object.ReferenceEquals(entry.Owner, callable)
                         let depth = if owned then entry.Depth else 0
                         let driver = if owned then entry.Driver else null
-                        let step = if owned then entry.Step else 0L
+                        let mutable step = 0L
+
+                        if not (isNull driver) then
+                            entry.EnterStep(&step)
+
                         entry.Owner <- null
                         entry.Depth <- 0
                         entry.Driver <- null
@@ -534,13 +538,13 @@ module RuntimeCancellableTasks =
                                                 state.Owner <- null
                                                 state.Depth <- 0
 
-                                        RuntimeAwait.awaitTask next
+                                        AsyncHelpers.Await next
                                     else
-                                        RuntimeAwait.awaitTask (
+                                        AsyncHelpers.Await(
                                             RuntimeTailCallDriver<'T>.Drive(callee, ct)
                                         )
                                 | driver ->
-                                    (driver :?> RuntimeTailCallDriver<'T>).HandOver(callee, step)
+                                    (driver :?> RuntimeTailCallDriver<'T>).HandOver(callee, &step)
                                     result
                     )
 
@@ -573,7 +577,8 @@ module RuntimeCancellableTasks =
         /// <summary>Puts a tail call to a runtime-async <c>cancellableTask</c> in the slot that <c>Run</c> reads.
         /// Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
         /// <remarks>Only the computation expression calls this member, for a <c>return!</c> in tail position.
-        /// A direct call outside a <c>Run</c> body leaves the callee for the next body that ends on the thread.</remarks>
+        /// A direct call can leave a callee on the thread. A body that resumes there can take that callee.
+        /// A new body clears the slot at entry.</remarks>
         [<NoDynamicInvocation;
           System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
         member inline _.ReturnFromFinal

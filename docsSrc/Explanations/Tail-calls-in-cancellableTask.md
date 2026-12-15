@@ -85,19 +85,20 @@ The state-machine `cancellableTask`:
 The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.0`) cannot give its task to another step, because the runtime owns that task. Its `Run` method reads the callee that `ReturnFromFinal` stores for the current thread. Below the depth limit, `Run` awaits the callee. At the limit, a driver loop runs the remaining steps:
 
 1. A step that did not suspend makes its tail call inside its `Body` call from the loop. It gives the callee back to the loop. The loop applies the flow state of the step and starts the callee when the call returns.
-2. A step that suspended runs the loop itself at its tail call, inside the step. The callee then starts on the thread, the `SynchronizationContext`, and the `TaskScheduler` where the step resumed, as in a direct call. Each await of the runtime-async builders in `IcedTasks.Polyfill.RuntimeTask` records a suspension on the thread before it waits. This includes a `Source` extension that gives its operation to the `Source` of another of these builders. A suspension inside a `cancellableTask` that the step starts does not count, because the start restores the record when it returns. When the stack is low, a step that resumed inside its `Body` call gives the callee back to the loop, as in item 1.
-3. The loop that started the last step sets the result or the exception on the task of the chain.
+2. The driver checks the chain, the step number, and the location of the step number in the stack frame. A step can resume on the same thread before the original call returns. The resumed step has a different frame. It starts the callee immediately on the thread and scheduler where it resumed. If the stack is low, the original loop can take the call instead.
+3. Only the last step supplies the result or exception for the chain.
+
+The driver checks the frame at the tail call. This check includes inline helpers that call `AsyncHelpers.Await` directly. A separate task can suspend without changing the decision.
+
+The check depends on how the runtime stores the local variable. If an inline continuation uses the original location, the callee can start after the callback returns. If the location changes without a suspension, the driver can start nested loops until the stack guard applies.
 
 ## Limits
 
 - A callee that the builder cannot recognize is awaited as before. Examples are a curried call such as `return! f n ct`, and a callee inside a wrapper such as `CancellableTask.map`. Write `return! f n` to make a tail call.
 - A `Task` or a `ValueTask` has already started when the builder gets it, so a `return!` of a `Task` awaits it.
-- The runtime-async builders record a suspension only at their own `let!`, `do!`, `and!`, `return!`, `use`, and `for`. An inline function that calls `AsyncHelpers.Await` in the body is not seen. If that await resumes inline inside the call of the loop, the callee starts after the code that resumed the step returns.
 - A step that resumes inline inside the code that made it suspend, for example at an awaiter that calls the continuation in `UnsafeOnCompleted`, starts one nested loop. A tail loop of such steps uses more stack at each step, until the stack is low. After that, each step gives its callee back to the loop, and the stack stops growing. Its callee then starts after the code that resumed the step returns.
-- In the runtime-async builder, a `Task` or a `ValueTask` that completes on another thread at the moment that a step awaits it can count as a suspension. The step then starts one nested loop at its tail call. The stack use is bounded as for an awaiter that resumes inline.
-- In the runtime-async builder, a step that starts a `backgroundCancellableTask`, a `cancellableValueTask`, or a computation of another runtime-async builder, such as `task`, also starts one nested loop if that computation suspends and the step does not await it. The stack use is the same.
 - The other builders, such as `cancellableValueTask`, `backgroundCancellableTask`, and `coldTask`, do not have tail calls.
-- Only the computation expression must call `ReturnFromFinal`. A direct call of `cancellableTask.ReturnFromFinal` outside the tail position of a computation expression is not supported. In the runtime-async builder, it can change the result of the next body that ends on that thread.
+- Only the computation expression should call `ReturnFromFinal`. A direct call can leave a callee on the thread. A new body clears it at entry. A body that resumes on that thread can take the wrong callee.
 - The `[<TailCall>]` attribute (warning FS3569) cannot check these builders. It reports a warning on each `return!` of an inline builder, also on a correct tail call.
 
 ## Cost
@@ -106,4 +107,4 @@ A single non-recursive `return!` of a `cancellableTask` costs about 1 to 2 ns mo
 
 The state machine data of the cancellable builders has three new fields. In the `net10.0` build, a start that suspends allocates about 16 B more in `cancellableTask` and `backgroundCancellableTask`, and about 24 B more in `cancellableValueTask`. These numbers come from one measurement of a start with one suspended `let!` on 2026-11-30.
 
-In the runtime-async `cancellableTask`, a call costs about 2 to 5 ns more, and `return!` and `let!` of a `cancellableTask` allocate nothing. A chain that passes the depth limit allocates a driver, and one continuation for each step that the loop finds incomplete when its `Body` call returns. A synchronous tail recursion of depth 100 took 3.8 to 4.5 µs, against 2.4 µs before. A tail loop of depth 100 that yields at each step took 53 to 63 µs and allocated 42.7 KB, against 47 µs and 26 KB before. These numbers come from two measurements on 2026-12-01.
+The runtime-async `cancellableTask` allocates a driver when the chain passes the depth limit. The driver adds a continuation for each step that still waits when its `Body` call returns. In two .NET 11 Release runs, a single `return!` of a stored, synchronous `cancellableTask<int>` allocated no memory. A loop of depth 100 with a yield at each step allocated about 42 KB per run. The driver does not check `IsCompleted` before a runtime-async builder calls `AsyncHelpers.Await`.

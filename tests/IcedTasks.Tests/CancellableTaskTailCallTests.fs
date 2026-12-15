@@ -57,13 +57,20 @@ module CancellableTaskTailCallTests =
         t.WaitAsync(deadline).GetAwaiter().GetResult()
 
     let private exceptionOf (t: Task<'T>) : exn =
-        try
-            resultOf t
-            |> ignore
+        let error =
+            try
+                resultOf t
+                |> ignore
 
-            failwith "The task completed without an exception."
-        with e ->
-            e
+                None
+            with e when
+                t.IsFaulted
+                || t.IsCanceled ->
+                Some e
+
+        match error with
+        | Some e -> e
+        | None -> failtest "The task completed without an exception."
 
     /// The tests below assume that the default limit or a limit near it is in effect.
     let private requireLimitBetween (low: int) (high: int) =
@@ -469,10 +476,14 @@ module CancellableTaskTailCallTests =
                 requireLimitBetween 20 100_000
                 let depth = min 50 CancellableTaskTailCallDepth.Bind
 
+                let error = exn "boom"
+
                 let e =
                     onThread
                         largeStack
-                        (fun () -> exceptionOf (throwAt (exn "boom") depth CancellationToken.None))
+                        (fun () -> exceptionOf (throwAt error depth CancellationToken.None))
+
+                Expect.isTrue (Object.ReferenceEquals(e, error)) "The same exception object"
 
                 Expect.isGreaterThanOrEqual
                     (traceLines e)
@@ -487,10 +498,14 @@ module CancellableTaskTailCallTests =
                     CancellableTaskTailCallDepth.Bind
                     + 1000
 
+                let error = exn "boom"
+
                 let e =
                     onThread
                         largeStack
-                        (fun () -> exceptionOf (throwAt (exn "boom") depth CancellationToken.None))
+                        (fun () -> exceptionOf (throwAt error depth CancellationToken.None))
+
+                Expect.isTrue (Object.ReferenceEquals(e, error)) "The same exception object"
 
                 Expect.isLessThanOrEqual
                     (traceLines e)
@@ -539,6 +554,9 @@ module CancellableTaskTailCallTests =
         }
 
 #if TEST_RUNTIME_ASYNC
+    [<NoDynamicInvocation>]
+    let inline private awaitDirect (work: Task<int>) = AsyncHelpers.Await work
+
     /// A task that a source extension gives to the source of the runtime-async task builder.
     type ThroughTaskSource<'T> = ThroughTaskSource of Task<'T>
 
@@ -643,6 +661,14 @@ module CancellableTaskTailCallTests =
                 cancellableTask {
                     suspend ()
                     let! _ = ThroughTaskSource gate
+                    resumed ()
+                    return! callee
+                }
+            "An inline helper that awaits the task directly",
+            fun suspend gate resumed callee ->
+                cancellableTask {
+                    suspend ()
+                    let _ = awaitDirect gate
                     resumed ()
                     return! callee
                 }
@@ -1572,6 +1598,43 @@ module CancellableTaskTailCallTests =
 
     let private runtimeTests =
         testList "Runtime async" [
+            testCase "A pending plain task in each step does not grow the stack of the tail chain"
+            <| fun () ->
+                requireLimitBetween 0 1000
+                let gate = TaskCompletionSource<int>()
+
+                let pending = ResizeArray<Task<int>>()
+
+                let start () =
+                    let work = task { return! gate.Task }
+                    pending.Add work
+                    work :> Task
+
+                let shallow, deep, growth =
+                    try
+                        frameGrowth (fun n ->
+                            let before = pending.Count
+                            let frames = resultOf (framesAfterStart start n CancellationToken.None)
+
+                            Expect.equal
+                                (pending.Count
+                                 - before)
+                                (n + 1)
+                                $"Each step at depth {n} starts a task, including the final step."
+
+                            frames
+                        )
+                    finally
+                        gate.SetResult 1
+
+                        resultOf (Task.WhenAll pending)
+                        |> ignore
+
+                Expect.isLessThan
+                    growth
+                    100
+                    $"Frames at depth 1000: {shallow}, at depth 5000: {deep}."
+
             testCase "A callable whose body is not from Run is awaited and does not take a handoff"
             <| fun () ->
                 let depth = beyondLimit ()

@@ -19,19 +19,15 @@ type RuntimeTailCallable<'T>() =
     [<DefaultValue(false)>]
     val mutable Body: CancellationToken -> Task<'T>
 
-    /// <summary>Calls <c>Body</c>. A suspension in the body does not count as a suspension of the calling step.</summary>
-    override this.Invoke(cancellationToken) =
-        let state = RuntimeTailCallState.Current
-        let suspended = state.Suspended
-        let task = this.Body cancellationToken
-        state.Suspended <- suspended
-        task
+    /// <summary>Starts the computation with the supplied token.</summary>
+    override this.Invoke(cancellationToken) = this.Body cancellationToken
 
 /// <summary>The tail-call state of one thread. It carries a tail call from <c>ReturnFromFinal</c> to <c>Run</c>,
 /// the depth and the driver from a caller to the <c>Body</c> that it calls next,
 /// and a tail call from a driven step back to the loop that calls it.</summary>
 /// <remarks>Each value is set and read on the same thread.</remarks>
-and [<Sealed>] RuntimeTailCallState private () =
+[<Sealed>]
+type RuntimeTailCallState private () =
     [<ThreadStatic; DefaultValue>]
     static val mutable private current: RuntimeTailCallState | null
 
@@ -64,6 +60,19 @@ and [<Sealed>] RuntimeTailCallState private () =
     [<DefaultValue>]
     val mutable CallingStep: int64
 
+    /// <summary>The location of the step number that <c>EnterStep</c> records and the loop restores after a nested call.</summary>
+    [<DefaultValue>]
+    val mutable internal CallingFrame: nativeint
+
+    // A runtime-async continuation restores the step number in a new frame. Never dereference the saved address.
+    static member internal Frame(step: byref<int64>) =
+        Unsafe.ByteOffset(&Unsafe.NullRef<int64>(), &step)
+
+    /// <summary>Records the location of the step number in the original call to the body.</summary>
+    member this.EnterStep(step: byref<int64>) =
+        step <- this.Step
+        this.CallingFrame <- RuntimeTailCallState.Frame(&step)
+
     /// <summary>The <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1"/> that step <c>CallingStep</c>
     /// gives back to the loop of <c>Calling</c> before the <c>Body</c> call returns, or null.</summary>
     [<DefaultValue>]
@@ -72,14 +81,6 @@ and [<Sealed>] RuntimeTailCallState private () =
     /// <summary>The flow state of the step that set <c>Handback</c>, at its tail call.</summary>
     [<DefaultValue>]
     val mutable HandbackFlow: TailCallFlow
-
-    /// <summary>True when code on this thread suspended at an await of a runtime builder after the loop
-    /// of <c>Calling</c> started its <c>Body</c> call.</summary>
-    /// <remarks>The loop restores it when the <c>Body</c> call returns.
-    /// <see cref="M:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1.Invoke(System.Threading.CancellationToken)"/>
-    /// restores it when the body of a computation that the step starts returns.</remarks>
-    [<DefaultValue>]
-    val mutable Suspended: bool
 
     [<MethodImpl(MethodImplOptions.NoInlining)>]
     static member private Create() =
@@ -92,14 +93,6 @@ and [<Sealed>] RuntimeTailCallState private () =
         match RuntimeTailCallState.current with
         | null -> RuntimeTailCallState.Create()
         | state -> state
-
-    /// <summary>Records that the code on the current thread suspends at an await.</summary>
-    /// <remarks>A step that suspends and then resumes inline, before its <c>Body</c> call from the loop returns, must not
-    /// give its tail call back to the loop. This call sets <c>Suspended</c>.</remarks>
-    static member Suspending() =
-        match RuntimeTailCallState.current with
-        | null -> ()
-        | state -> state.Suspended <- true
 
     /// <summary>Calls the <c>Body</c> of <paramref name="callee"/> as step <paramref name="step"/> of the chain of
     /// <paramref name="driver"/>.</summary>
@@ -125,10 +118,10 @@ and [<Sealed>] RuntimeTailCallState private () =
             state.Driver <- null
             state.Step <- 0L
 
-/// <summary>Runs the steps of a tail-call chain in a loop, so that stack and heap stay constant.</summary>
-/// <remarks>A step that makes its tail call inside its <c>Body</c> call from the loop, with no suspension before it,
-/// gives the next step back to the loop. A step that suspended runs the loop itself when it makes its tail call,
-/// on the thread and the scheduler where it resumed, as if it called the next step itself.
+/// <summary>Runs the steps of a tail-call chain with bounded stack use.</summary>
+/// <remarks>A synchronous step gives the next step back to the loop.
+/// A resumed step starts the callee on the thread and scheduler where it resumed.
+/// If stack space is low and the original loop still calls that step, the loop starts the callee after the step returns.
 /// Only the loop that started the last step completes the task of the chain.</remarks>
 [<Sealed>]
 type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
@@ -165,12 +158,11 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
             // An AsyncLocal change callback can start another chain, or resume an older step, on this thread inside the Body call.
             let calling = state.Calling
             let callingStep = state.CallingStep
-            let suspended = state.Suspended
+            let callingFrame = state.CallingFrame
             let handback = state.Handback
             let handbackFlow = state.HandbackFlow
             state.Calling <- box this
             state.CallingStep <- number
-            state.Suspended <- false
             state.Handback <- null
             let mutable next = null
             let mutable flow = Unchecked.defaultof<TailCallFlow>
@@ -186,7 +178,7 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
                     flow <- state.HandbackFlow
                     state.Calling <- calling
                     state.CallingStep <- callingStep
-                    state.Suspended <- suspended
+                    state.CallingFrame <- callingFrame
                     state.Handback <- handback
                     state.HandbackFlow <- handbackFlow
 
@@ -211,16 +203,16 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
         entry.Apply()
 
     /// <summary>Continues the chain with <paramref name="next"/>, the tail call of step <paramref name="step"/>.</summary>
-    /// <remarks>When the current thread is in the <c>Body</c> call of this step from the loop, and the step did not suspend
-    /// or the stack is low, the loop runs <paramref name="next"/> after that call returns. Otherwise, this call runs
-    /// <paramref name="next"/> and the rest of the chain on the current thread.</remarks>
-    member this.HandOver(next: RuntimeTailCallable<'T>, step: int64) =
+    /// <remarks>Pass the same local variable to <c>EnterStep</c> and <c>HandOver</c>.
+    /// The original frame returns the callee to its loop.
+    /// A continuation starts the callee where it resumed, unless the stack is low and the original loop can take the call.</remarks>
+    member this.HandOver(next: RuntimeTailCallable<'T>, step: byref<int64>) =
         let state = RuntimeTailCallState.Current
 
         if
             Object.ReferenceEquals(state.Calling, this)
             && state.CallingStep = step
-            && (not state.Suspended
+            && (state.CallingFrame = RuntimeTailCallState.Frame(&step)
                 || not (CancellableTaskTailCallDepth.HasStackRoom()))
         then
             state.Handback <- box next
