@@ -1,0 +1,43 @@
+---
+name: runtime-tail-calls
+description: Check loop ownership and late completion when the .NET 11 IcedTasks runtime-async tail-call driver changes.
+---
+
+# Runtime-async tail calls
+
+Run this check when changing `RuntimeCancellableTaskBuilder.Run` in `src/IcedTasks/RuntimeCancellableTask.fs` or `EnterStep`, `HandOver`, `Loop`, or `Complete` in `src/IcedTasks/RuntimeTailCall.fs`. Compare those functions with the model before each run. Record the last checked code commit here after the comparison. Use the [tail-call contracts](../../../lode/builders/tail-calls.md) and the runtime tests as the specification.
+
+Last checked code commit: `074b657decdf35b6ce5faf22ef00bf4e502b1af4`.
+
+## Run
+
+Use TLC 2.19 from the TLA+ tools 1.7.4 release. From this directory, set `TLA_JAR` to the absolute path of `tla2tools.jar`. Use an empty temporary directory for the outputs.
+
+```powershell
+$run = New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
+Copy-Item Handover.tla,Handover.cfg $run
+Push-Location $run
+try {
+    java -cp $env:TLA_JAR tlc2.TLC -workers 1 -config Handover.cfg Handover.tla
+} finally {
+    Pop-Location
+}
+```
+
+Read the TLC trace for each failure. If available, use `/statechart` to inspect the transitions. Expect 96 distinct states and no errors for the original model. In the temporary config, replace `"none"` with each value in turn and run TLC again.
+
+| Value | Expected violation |
+| --- | --- |
+| `driver`, `step`, `frame`, `stack` | `CorrectLoop` |
+| `restore`, `pending`, `flow` | `Restored` |
+| `latest` | `OnlyLast` |
+
+## Scope
+
+- Model one tail call from step 2 to step 3. The thread can hold the original frame, an inline continuation, step 1, another chain, or no active loop. Check each with and without stack space.
+- `EnterStep` starts with a matching owner and a driver at depth zero. The body consumes the entry fields. `ReturnFromFinal` sets the next callee on the thread where the body ends.
+- `HandOver` checks the current driver, step, and location of the local. The original loop accepts a handback from an uninterrupted call. It also accepts one from an inline continuation when the stack is low.
+- `Nest` and `Restore` check one nested loop before the tail call or after a handback. The loop must restore the outer driver, step, frame, pending callee, and flow. The model uses labels for frames and flow values.
+- `StartLast` represents the publication of the last step number. A previous observer can see the placeholder result only after the handover starts the next step. `Observe` checks both observer orders. Only the last step can complete the promise.
+- This model assumes distinct live frames on inline reentry. It does not prove JIT behavior, stack size, context transfer, or task scheduling. Run the [consumer checks](../verify/SKILL.md) too.
+- Replay a failed transition with the matching test before changing the code. For example, removing the frame comparison must break the inline order test above the depth limit. If code and model disagree, check which one violates the contract. Update both the model and its break cases for an intentional change.
