@@ -37,6 +37,15 @@ A tail call occurs only when all of these conditions are true:
 
 In other cases, `return!` awaits the callee, as in earlier versions.
 
+## Migrate direct calls to Source
+
+If you use `let!` or `return!`, you do not need to change your code. Existing binaries continue to work.
+
+On `net10.0` and later, a direct F# call to `cancellableTask.Source(f)` for a `CancellableTask<'T>` returns a struct. If your code needs the previous return type, change the call before you compile it again.
+
+- For the state-machine builder, use `cancellableTask.SourceAwaiter(f)`.
+- For the runtime-async builder, use `cancellableTask.SourceWithToken(f)`.
+
 ## The depth limit
 
 A tail call that hands over its task does not await the callee. An async stack trace shows only the methods that await, so a step that hands over adds no line to the trace.
@@ -53,7 +62,7 @@ The library reads the limit one time, when it first uses it. It uses the first v
 2. The environment variable `IcedTasks__CancellableTask__TailCallBindDepth`.
 3. The default, 64.
 
-The value must be an integer of 0 or more. The library ignores an incorrect value and uses 64.
+The value must be an integer of 0 or more. Set it to 0 to hand over at the first eligible tail call. An invalid value selects 64. If the `AppContext` value is invalid, the library does not read the environment variable.
 
 To set the `AppContext` setting in your project file:
 
@@ -91,6 +100,19 @@ The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.
 The driver checks the frame at the tail call. This check includes inline helpers that call `AsyncHelpers.Await` directly. A separate task can suspend without changing the decision.
 
 The check depends on how the runtime stores the local variable. If an inline continuation uses the original location, the callee can start after the callback returns. If the location changes without a suspension, the driver can start nested loops until the stack guard applies.
+
+## AsyncLocal callbacks
+
+When a synchronous step returns to the loop, the runtime restores the previous execution context. This can cause an `AsyncLocal` change callback to run before the callee starts. The callee gets the correct `AsyncLocal` value, but it can see changes that the callback made to other data.
+
+If the callee must start before that callback, replace `return! next` with these two lines.
+
+```fsharp
+let! result = next
+return result
+```
+
+This call keeps the caller alive until the callee completes. If you use this pattern at each step of a deep recursive loop, the stack or heap can grow with the depth.
 
 ## Limits
 

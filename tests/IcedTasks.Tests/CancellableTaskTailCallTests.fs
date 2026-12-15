@@ -298,8 +298,133 @@ module CancellableTaskTailCallTests =
                 return! chainWithYield (n - 1) changeAt change last
         }
 
+    let private checkCallbackOrder depth =
+        let observe tail =
+            let mutable restored = false
+
+            let marker =
+                AsyncLocal<int>(fun change ->
+                    if
+                        change.ThreadContextChanged
+                        && change.PreviousValue = 1
+                        && change.CurrentValue = 0
+                    then
+                        restored <- true
+                )
+
+            let last = cancellableTask { return restored }
+
+            let step =
+                cancellableTask {
+                    marker.Value <- 1
+
+                    if tail then
+                        return! last
+                    else
+                        let! value = last
+                        return value
+                }
+
+            resultOf (chain depth -1 ignore step CancellationToken.None)
+
+        Expect.isTrue (observe true) "The loop starts the callee after the callback"
+        Expect.isFalse (observe false) "A normal bind starts the callee before the callback"
+
+    let runProbe name =
+        AppContext.SetData(CancellableTaskTailCallDepth.SettingName, null)
+
+        match name with
+        | "background" ->
+            let gate = TaskCompletionSource<int>()
+
+            let start () =
+                (backgroundCancellableTask {
+                    let! value = gate.Task
+                    return value
+                })
+                    CancellationToken.None
+                :> Task
+
+            let frames =
+                onThread
+                    smallStack
+                    (fun () -> resultOf (framesAfterStart start 5000 CancellationToken.None))
+
+            gate.SetResult 0
+            Expect.isGreaterThan frames 0 "The loop returns the frame count of its last step."
+        | "inline" ->
+            let result =
+                onThread
+                    smallStack
+                    (fun () -> resultOf (inlineResumeLoop 5000 CancellationToken.None))
+
+            Expect.equal result 1 "The last step returns the result of its await."
+        | "zero" ->
+            Expect.equal
+                CancellableTaskTailCallDepth.Bind
+                0
+                "The environment sets the limit to zero"
+
+            checkCallbackOrder 0
+        | "override" ->
+            AppContext.SetData(CancellableTaskTailCallDepth.SettingName, 17)
+            Expect.equal CancellableTaskTailCallDepth.Bind 17 "AppContext overrides the environment"
+        | "invalid" ->
+            AppContext.SetData(CancellableTaskTailCallDepth.SettingName, "invalid")
+
+            Expect.equal
+                CancellableTaskTailCallDepth.Bind
+                64
+                "An invalid override selects the default"
+        | _ -> invalidArg (nameof name) name
+
+    let private checkProbe name (limit: int) =
+        let host =
+            match Environment.GetEnvironmentVariable "DOTNET_HOST_PATH" with
+            | null
+            | "" -> "dotnet"
+            | path -> path
+
+        let start =
+            ProcessStartInfo(
+                host,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            )
+
+        start.ArgumentList.Add(typeof<InlineResume>.Assembly.Location)
+        start.ArgumentList.Add("--tail-call-probe")
+        start.ArgumentList.Add(name)
+        start.Environment[CancellableTaskTailCallDepth.EnvironmentVariableName] <- string limit
+        use child = new Process(StartInfo = start)
+        Expect.isTrue (child.Start()) $"Start the {name} probe"
+        let stdout = child.StandardOutput.ReadToEndAsync()
+        let stderr = child.StandardError.ReadToEndAsync()
+
+        if not (child.WaitForExit(int deadline.TotalMilliseconds)) then
+            child.Kill(true)
+
+            Expect.isTrue (child.WaitForExit(5000)) $"The {name} probe did not exit after Kill."
+
+            failtest $"The {name} probe did not finish in {deadline}."
+
+        let output = resultOf stdout
+        let errors = resultOf stderr
+        Expect.equal child.ExitCode 0 $"The {name} probe failed. {errors} {output}"
+
     let private stackTests =
         testList "Stack" [
+            testCase "A zero environment limit hands over immediately"
+            <| fun () -> checkProbe "zero" 0
+
+            testCase "AppContext overrides the environment limit"
+            <| fun () -> checkProbe "override" 3
+
+            testCase "An invalid AppContext limit selects 64 even with a valid environment limit"
+            <| fun () -> checkProbe "invalid" 3
+
             testCase "A tail chain has the same number of frames at depth 1000 and 5000"
             <| fun () ->
                 requireLimitBetween 0 1000
@@ -353,35 +478,14 @@ module CancellableTaskTailCallTests =
                 "A tail loop whose steps each start a backgroundCancellableTask that suspends, and do not await it, completes at depth 5000 on a 1 MB stack"
             <| fun () ->
                 requireLimitBetween 0 1000
-                let gate = TaskCompletionSource<int>()
-
-                let start () =
-                    (backgroundCancellableTask {
-                        let! value = gate.Task
-                        return value
-                    })
-                        CancellationToken.None
-                    :> Task
-
-                let frames =
-                    onThread
-                        smallStack
-                        (fun () -> resultOf (framesAfterStart start 5000 CancellationToken.None))
-
-                gate.SetResult 0
-                Expect.isGreaterThan frames 0 "The loop returns the frame count of its last step."
+                checkProbe "background" CancellableTaskTailCallDepth.Bind
 
             testCase
                 "A tail loop over an awaiter that resumes inside UnsafeOnCompleted completes at depth 5000 on a 1 MB stack"
             <| fun () ->
                 requireLimitBetween 0 1000
 
-                let result =
-                    onThread
-                        smallStack
-                        (fun () -> resultOf (inlineResumeLoop 5000 CancellationToken.None))
-
-                Expect.equal result 1 "The last step returns the result of its await."
+                checkProbe "inline" CancellableTaskTailCallDepth.Bind
 
             testCase "Tail calls below the depth limit keep a frame for each level"
             <| fun () ->
@@ -426,7 +530,7 @@ module CancellableTaskTailCallTests =
                 "An asynchronous tail loop of 10,000 levels returns the result of the last step"
             <| async {
                 let! result =
-                    yieldTailLoop 0 10_000 CancellationToken.None
+                    (yieldTailLoop 0 10_000 CancellationToken.None).WaitAsync(deadline)
                     |> Async.AwaitTask
 
                 Expect.equal result 10_000 "The loop adds 1 at each level"
@@ -435,7 +539,7 @@ module CancellableTaskTailCallTests =
             testCaseAsync "A non-tail recursive let! still completes"
             <| async {
                 let! result =
-                    yieldLoop 1_000 CancellationToken.None
+                    (yieldLoop 1_000 CancellationToken.None).WaitAsync(deadline)
                     |> Async.AwaitTask
 
                 Expect.equal result 1_000 "The loop adds 1 at each level"
@@ -1538,6 +1642,13 @@ module CancellableTaskTailCallTests =
 
     let private reentrancyTests =
         testList "Reentrancy" [
+            testCase
+                "A synchronous hand-over can restore the caller context before the callee starts"
+            <| fun () ->
+                let depth = beyondLimit ()
+
+                checkCallbackOrder depth
+
             testCase
                 "A chain that an AsyncLocal change callback starts during a hand-over does not take the pending step"
             <| fun () ->
