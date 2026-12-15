@@ -19,37 +19,32 @@ flowchart TD
     isCt -- no --> bind["await, as ReturnFrom"]
     isCt -- yes --> cond{"already handed over, or TailDepth >= Bind, or stack low?"}
     cond -- no --> deeper["InvokeAtDepth(ct, depth + 1), await (frame kept)"]
-    cond -- yes --> hand["promise = MethodBuilder copy, Call(callee, ct, promise, ResumptionPoint <> 0)"]
-    hand --> loop["loop on the thread starts each next step"]
+    cond -- yes --> first{"First hand-over after suspension?"}
+    first -- yes --> wait["Await a separate promise with ConfigureAwait(false)"]
+    first -- no --> hand["Use the existing promise or share the synchronous caller's task"]
+    wait --> loop["Call starts the next step"]
+    hand --> loop
 ```
 
 ```fsharp
-// src/IcedTasks/CancellableTask.fs (type CancellableTaskBuilder with, simplified)
-match box source.CancellableTask with
-| :? TailCallableCancellableTask<'T> as callee when
-    sm.Data.IsTailCall || sm.Data.TailDepth >= CancellableTaskTailCallDepth.Bind
-    || not (CancellableTaskTailCallDepth.HasStackRoom()) ->
-    sm.Data.ThrowIfCancellationRequested()
-    if not sm.Data.IsTailCall then
-        sm.Data.MethodBuilder.Task |> ignore
-        sm.Data.TailCallPromise <- sm.Data.MethodBuilder
-    CancellableTaskTailCall<'T>.Call(callee, sm.Data.CancellationToken, sm.Data.TailCallPromise, sm.ResumptionPoint <> 0)
-    false
-| :? TailCallableCancellableTask<'T> as callee ->
-    this.ReturnFrom(fun ct -> Awaitable.GetTaskAwaiter(callee.InvokeAtDepth(ct, sm.Data.TailDepth + 1))).Invoke(&sm)
-| _ -> this.ReturnFrom(fun ct -> Awaitable.GetTaskAwaiter(source.CancellableTask ct)).Invoke(&sm)
+// CancellableTask.fs, ReturnFromFinal, inside the first suspended caller's ReturnFrom
+let mutable promise = AsyncTaskMethodBuilder<'T>.Create()
+let task = promise.Task
+CancellableTaskTailCall<'T>.Call(callee, ct, promise, true)
+task.ConfigureAwait(false).GetAwaiter()
 ```
 
 ## Invariants
 
-- The step that hands over completes nothing. The last step completes the promise with `SetResult` or `SetException`, so the caller sees one task with the original exception or `OperationCanceledException`.
+- The first hand-over shares the original method builder only if the caller never suspended. A suspended caller awaits the separate promise and finishes in its own `MoveNext`. Completing the original task later from another step can retain the saved state of the caller while an application holds the completed task.
+- A driven step (`IsTailCall`) that suspended completes its private method builder with `SetResult` on hand-over, success, failure or cancellation. The debugger can then remove its task. A synchronous step has no private task to complete. Only the last step publishes a value or exception to `TailCallPromise`. See the [cleanup model](../../.agents/skills/tail-call-cleanup/SKILL.md).
 - `Call` names the chain by the promise task. A second `Call` for the same chain on the same thread only records the callee in `pending`, and only when the step did not suspend or `HasStackRoom()` is false. The stack check bounds the stack of a loop whose steps resume inline inside `AwaitUnsafeOnCompleted` (an awaiter that calls the continuation at once): each such step nests one loop, and at a low stack the steps hand back instead. With sufficient stack space, a step that suspended starts a new loop at its tail call, also when it resumes inline inside the call of the chain's loop (an `AsyncLocal` change callback that completes the awaited task, a lock that the resuming code holds). So its callee starts inside the code that resumed it, on its thread and scheduler, as a direct call would.
 - `sm.ResumptionPoint <> 0` means that the step suspended: a static state machine sets it at each suspension and never resets it, and a fresh state machine starts at 0. The dynamic `MoveNext` in `RunDynamic` sets it to 1 before `AwaitOnCompleted`, because the dynamic path does not use it. Both writes happen before the state machine is boxed or resumed.
 - A `Call` that starts a loop saves `driving` and `pending`, clears `pending`, and restores both at the end. Code can run between a step's return and the next turn of the loop (an `AsyncLocal` change callback when `Start` restores the context), and it can start another chain on the thread.
 - The loop clears `pending` when it takes a step, so no token, callee, or context stays on the thread after the chain.
 - `TailCallFlow.Capture` records the step's `ExecutionContext` (with `RestoreFlow` and `SuppressFlow` around the capture when flow is suppressed, because `Capture` returns null then), the suppression, and `SynchronizationContext.Current`. `Apply` makes them current before the next step. `AsyncMethodBuilderCore.Start` restores the thread's context and `SynchronizationContext` when a step returns, so without this the next step starts with the state from before the step. The loop applies the entry state at the end.
 - `CancellableTaskTailCallDepth.Bind` is read one time: `AppContext` `IcedTasks.CancellableTask.TailCallBindDepth`, then the environment variable `IcedTasks__CancellableTask__TailCallBindDepth`, then 64. An incorrect value gives 64.
-- Runtime async: `ReturnFromFinal` writes `RuntimeTailCallState.Current.Next`, and `Run` reads it in the same synchronous part of the same method. `Run` reads `RuntimeTailCallState.Current` again after the body, because the body can continue on another thread.
+- Runtime async: a derived builder can supply its own `Run` that does not read the slot. It awaits the callee directly. On the built-in builder, `ReturnFromFinal` writes `RuntimeTailCallState.Current.Next`, and `Run` reads it in the same synchronous part of the same method. `Run` reads `RuntimeTailCallState.Current` again after the body, because the body can continue on another thread.
 - Runtime async: a caller sets `Owner` to the callable whose `Body` it calls, with `Depth`, or with `Driver` and `Step`. A body reads `Depth`, `Driver`, and `Step` only when `Owner` is its own callable, then clears `Owner`, `Depth`, `Driver`, `Step`, and `Next`. So a body that is not from `Run` (an adapter) or a nested body cannot take the driver of another body, and a `ReturnFromFinal` outside `Run` leaves nothing for a body that ends without a suspension. The caller clears `Owner` and `Depth` (short path) or `Owner`, `Driver`, and `Step` (`CallStep`) in a `finally` after the `Body` call, because a body that is not from `Run` does not clear them, and it can throw.
 - Runtime async: below the limit, `Run` binds `callee.Body ct` to a local and then awaits it. `AsyncHelpers.Await(f ())` with a method that is not async makes the runtime add a `TransparentAwait` line to the exception trace for each level.
 - Runtime async: `RuntimeTailCallDriver` owns an `AsyncTaskMethodBuilder<'T>` promise and an `int64` step counter. Each call of `Body` has a driver (`Calling`), number (`CallingStep`), and frame (`CallingFrame`) on that thread.

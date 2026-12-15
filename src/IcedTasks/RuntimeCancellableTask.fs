@@ -483,7 +483,8 @@ module RuntimeCancellableTasks =
 
         /// <summary>Returns a function that runs the computation as a runtime-async method with the token that it gets.</summary>
         /// <remarks>A tail <c>return!</c> of a runtime-async <c>cancellableTask</c> is awaited here until the chain reaches
-        /// <c>CancellableTaskTailCallDepth.Bind</c> tail calls or the stack is low. After that, a driver runs the rest of the chain.</remarks>
+        /// <c>CancellableTaskTailCallDepth.Bind</c> tail calls or the stack is low. After that, a driver runs the rest of the chain.
+        /// A derived builder awaits each callee, even if it inherits this method.</remarks>
         [<NoDynamicInvocation>]
         member inline _.Run
             ([<InlineIfLambda>] code: CancellationToken -> 'T)
@@ -575,20 +576,22 @@ module RuntimeCancellableTasks =
     type RuntimeCancellableTaskBuilder with
 
         /// <summary>Puts a tail call to a runtime-async <c>cancellableTask</c> in the slot that <c>Run</c> reads.
-        /// Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
+        /// A derived builder awaits the callee because its <c>Run</c> can use a different protocol.</summary>
         /// <remarks>Only the computation expression calls this member, for a <c>return!</c> in tail position.
         /// A direct call can leave a callee on the thread. A body that resumes there can take that callee.
         /// A new body clears the slot at entry.</remarks>
         [<NoDynamicInvocation;
           System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
-        member inline _.ReturnFromFinal
+        member inline this.ReturnFromFinal
             (source: RuntimeCancellableTaskSource<'T>)
             : CancellationToken -> 'T =
             fun ct ->
                 ct.ThrowIfCancellationRequested()
 
                 match box source.CancellableTask with
-                | :? RuntimeTailCallable<'T> as callee ->
+                | :? RuntimeTailCallable<'T> as callee when
+                    this.GetType() = typeof<RuntimeCancellableTaskBuilder>
+                    ->
                     RuntimeTailCallState.Current.Next <- box callee
                     Unchecked.defaultof<'T>
                 | _ -> RuntimeAwait.awaitAwaiter ((source.CancellableTask ct).GetAwaiter())

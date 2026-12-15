@@ -63,6 +63,15 @@ module CancellableTasks =
                             if step then
 #if NET10_0_OR_GREATER
                                 if sm.Data.IsTailCall then
+                                    if
+                                        sm.ResumptionPoint
+                                        <> 0
+                                    then
+                                        MethodBuilder.SetResult(
+                                            &sm.Data.MethodBuilder,
+                                            sm.Data.Result
+                                        )
+
                                     MethodBuilder.SetResult(
                                         &sm.Data.TailCallPromise,
                                         sm.Data.Result
@@ -103,6 +112,12 @@ module CancellableTasks =
 #if NET10_0_OR_GREATER
                         | exn ->
                             if sm.Data.IsTailCall then
+                                if
+                                    sm.ResumptionPoint
+                                    <> 0
+                                then
+                                    MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+
                                 MethodBuilder.SetException(&sm.Data.TailCallPromise, exn)
                             else
                                 MethodBuilder.SetException(&sm.Data.MethodBuilder, exn)
@@ -187,6 +202,15 @@ module CancellableTasks =
                             if __stack_code_fin then
 #if NET10_0_OR_GREATER
                                 if sm.Data.IsTailCall then
+                                    if
+                                        sm.ResumptionPoint
+                                        <> 0
+                                    then
+                                        MethodBuilder.SetResult(
+                                            &sm.Data.MethodBuilder,
+                                            sm.Data.Result
+                                        )
+
                                     MethodBuilder.SetResult(
                                         &sm.Data.TailCallPromise,
                                         sm.Data.Result
@@ -204,6 +228,12 @@ module CancellableTasks =
 #if NET10_0_OR_GREATER
                         | exn ->
                             if sm.Data.IsTailCall then
+                                if
+                                    sm.ResumptionPoint
+                                    <> 0
+                                then
+                                    MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
+
                                 MethodBuilder.SetException(&sm.Data.TailCallPromise, exn)
                             else
                                 MethodBuilder.SetException(&sm.Data.MethodBuilder, exn)
@@ -402,7 +432,8 @@ module CancellableTasks =
     type CancellableTaskBuilder with
         /// <summary>Continues a tail <c>return!</c> of a CancellableTask in place when the callee
         /// comes from <c>cancellableTask</c>. Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
-        /// <remarks>F# 10 calls this member for a <c>return!</c> in a tail position.</remarks>
+        /// <remarks>F# 10 calls this member for a <c>return!</c> in a tail position.
+        /// If the first caller suspended, it awaits the chain so the runtime can release its saved state.</remarks>
         member inline this.ReturnFromFinal
             (source: CancellableTaskSource<'T>)
             : CancellableTaskBaseCode<'T, 'T, AsyncTaskMethodBuilder<'T>> =
@@ -414,25 +445,45 @@ module CancellableTasks =
                        >= CancellableTaskTailCallDepth.Bind
                     || not (CancellableTaskTailCallDepth.HasStackRoom())
                     ->
-                    sm.Data.ThrowIfCancellationRequested()
+                    if
+                        not sm.Data.IsTailCall
+                        && sm.ResumptionPoint
+                           <> 0
+                    then
+                        // The runtime clears a suspended caller's state only if its task finishes in its own MoveNext.
+                        this
+                            .ReturnFrom(fun ct ->
+                                let mutable promise = AsyncTaskMethodBuilder<'T>.Create()
+                                let task = promise.Task
+                                CancellableTaskTailCall<'T>.Call(callee, ct, promise, true)
+                                task.ConfigureAwait(false).GetAwaiter()
+                            )
+                            .Invoke(&sm)
+                    else
+                        sm.Data.ThrowIfCancellationRequested()
 
-                    if not sm.Data.IsTailCall then
-                        // The chain completes the task of this step, so the task must exist before the copy.
-                        sm.Data.MethodBuilder.Task
-                        |> ignore
+                        if not sm.Data.IsTailCall then
+                            sm.Data.MethodBuilder.Task
+                            |> ignore
 
-                        sm.Data.TailCallPromise <- sm.Data.MethodBuilder
+                            sm.Data.TailCallPromise <- sm.Data.MethodBuilder
 
-                    CancellableTaskTailCall<'T>
-                        .Call(
-                            callee,
-                            sm.Data.CancellationToken,
-                            sm.Data.TailCallPromise,
+                        CancellableTaskTailCall<'T>
+                            .Call(
+                                callee,
+                                sm.Data.CancellationToken,
+                                sm.Data.TailCallPromise,
+                                sm.ResumptionPoint
+                                <> 0
+                            )
+
+                        if
                             sm.ResumptionPoint
                             <> 0
-                        )
+                        then
+                            MethodBuilder.SetResult(&sm.Data.MethodBuilder, sm.Data.Result)
 
-                    false
+                        false
                 | :? TailCallableCancellableTask<'T> as callee ->
                     let depth =
                         sm.Data.TailDepth

@@ -330,10 +330,129 @@ module CancellableTaskTailCallTests =
         Expect.isTrue (observe true) "The loop starts the callee after the callback"
         Expect.isFalse (observe false) "A normal bind starts the callee before the callback"
 
+#if !TEST_RUNTIME_ASYNC
+    let private gatedStep dynamic (gate: Task<int>) (target: obj) (last: CancellableTask<int>) =
+        if dynamic then
+            CancellableTaskBuilder.RunDynamic(
+                cancellableTask.Bind(
+                    (fun (_: CancellationToken) -> gate.GetAwaiter()),
+                    fun _ ->
+                        GC.KeepAlive target
+                        cancellableTask.ReturnFromFinal(cancellableTask.Source last)
+                )
+            )
+        else
+            cancellableTask {
+                let! _ = gate
+                GC.KeepAlive target
+                return! last
+            }
+
+    let private checkCallerCleanup dynamic =
+        let finish = TaskCompletionSource<int>()
+
+        let work, weak =
+            onThread
+                largeStack
+                (fun () ->
+                    let target = obj ()
+                    let gate = TaskCompletionSource<int>()
+                    let last = cancellableTask { return! finish.Task }
+                    let work = gatedStep dynamic gate.Task target last CancellationToken.None
+                    gate.SetResult 1
+                    Expect.isFalse work.IsCompleted "The first step must wait for the last step"
+                    work, WeakReference target
+                )
+
+        finish.SetResult 87
+        Expect.equal (resultOf work) 87 "The last step supplies the result"
+        GC.Collect(2, GCCollectionMode.Forced, true, true)
+        Expect.isFalse weak.IsAlive "The completed task must release the first step's local"
+        GC.KeepAlive work
+
+    let private checkTrackedSteps dynamic =
+        let flags =
+            Reflection.BindingFlags.NonPublic
+            ||| Reflection.BindingFlags.Static
+
+        let field name =
+            match typeof<Task>.GetField(name, flags) with
+            | null -> failtest $"Cannot find Task.{name} on .NET {Environment.Version}."
+            | info -> info
+
+        let tracked = field "s_currentActiveTasks"
+        (field "s_asyncDebuggingEnabled").SetValue(null, true)
+
+        let active () =
+            match tracked.GetValue null with
+            | null -> Set.empty
+            | tasks ->
+                (tasks :?> Collections.IDictionary).Keys
+                |> Seq.cast<int>
+                |> Set.ofSeq
+
+        let check complete =
+            let before = active ()
+            let gate = TaskCompletionSource<int>()
+            let finish = TaskCompletionSource<int>()
+
+            let last =
+                if dynamic then
+                    CancellableTaskBuilder.RunDynamic(
+                        cancellableTask.ReturnFrom(fun (_: CancellationToken) ->
+                            finish.Task.GetAwaiter()
+                        )
+                    )
+                else
+                    cancellableTask { return! finish.Task }
+
+            let middle = gatedStep dynamic gate.Task (obj ()) last
+            let work = chain 0 -1 ignore middle CancellationToken.None
+            let suspended = Set.difference (active ()) before
+            Expect.isFalse suspended.IsEmpty "The debugger tracks the suspended step"
+            gate.SetResult 1
+            Expect.isFalse work.IsCompleted "Hand-over must leave the chain pending"
+
+            Expect.isEmpty
+                (Set.intersect suspended (active ()))
+                "The debugger releases the middle step before the last step finishes"
+
+            complete finish work
+            Expect.equal (active ()) before "The debugger must release all private tasks"
+
+        check (fun finish work ->
+            finish.SetResult 87
+            Expect.equal (resultOf work) 87 "The last step supplies the result"
+        )
+
+        check (fun finish work ->
+            let error = InvalidOperationException()
+            finish.SetException error
+
+            Expect.isTrue
+                (Object.ReferenceEquals(error, exceptionOf work))
+                "The original failure propagates"
+        )
+
+        check (fun finish work ->
+            let token = CancellationToken(true)
+            finish.SetCanceled token
+            let error = exceptionOf work :?> OperationCanceledException
+            Expect.isTrue work.IsCanceled "The chain was cancelled"
+            Expect.equal error.CancellationToken token "The cancellation token propagates"
+        )
+#endif
+
     let runProbe name =
         AppContext.SetData(CancellableTaskTailCallDepth.SettingName, null)
 
         match name with
+#if !TEST_RUNTIME_ASYNC
+        | "caller" -> checkCallerCleanup false
+        | "dynamic-caller" -> checkCallerCleanup true
+        | "tracking" -> checkTrackedSteps false
+        | "dynamic-tracking" -> checkTrackedSteps true
+#endif
         | "background" ->
             let gate = TaskCompletionSource<int>()
 
@@ -1739,8 +1858,30 @@ module CancellableTaskTailCallTests =
 
         WeakReference(adapter)
 
+    type private CustomRunBuilder() =
+        inherit RuntimeCancellableTaskBuilder()
+
+        member inline _.Run
+            ([<InlineIfLambda>] code: CancellationToken -> 'T)
+            : CancellableTask<'T> =
+            fun ct -> __runtimeAsyncReturn (code ct)
+
     let private runtimeTests =
         testList "Runtime async" [
+            testCase "A derived builder with a custom Run awaits its tail callee"
+            <| fun () ->
+                let derived = CustomRunBuilder()
+                let gate = TaskCompletionSource<int>()
+                let leaf = cancellableTask { return! gate.Task.WaitAsync(deadline) }
+                let work = derived { return! leaf }
+                let pending = work CancellationToken.None
+                Expect.isFalse pending.IsCompleted "The custom Run waits for the leaf"
+                gate.SetResult 37
+
+                Expect.equal (resultOf pending) 37 "The leaf supplied the result"
+
+                Expect.isNull RuntimeTailCallState.Current.Next "No callee remains on this thread"
+
             testCase "A pending plain task in each step does not grow the stack of the tail chain"
             <| fun () ->
                 requireLimitBetween 0 1000
@@ -1955,6 +2096,16 @@ module CancellableTaskTailCallTests =
 
     let private stateMachineTests =
         testList "State machine" [
+            for name in
+                [
+                    "caller"
+                    "dynamic-caller"
+                    "tracking"
+                    "dynamic-tracking"
+                ] do
+                testCase $"A suspended step releases its state after hand-over ({name})"
+                <| fun () -> checkProbe name 0
+
             testCase "A dynamic tail recursion of 1,000,000 levels completes on a 1 MB stack"
             <| fun () ->
                 requireLimitBetween 0 1000

@@ -48,9 +48,9 @@ On `net10.0` and later, a direct F# call to `cancellableTask.Source(f)` for a `C
 
 ## The depth limit
 
-A tail call that hands over its task does not await the callee. An async stack trace shows only the methods that await, so a step that hands over adds no line to the trace.
+A step that hands over its task does not await the callee. If the first state-machine caller has already suspended, it awaits the result of the chain. This lets the runtime release the saved local variables of that caller.
 
-To keep complete stack traces for short chains, a tail `return!` awaits its callee for the first 64 tail calls in a row. From the 65th tail call, the chain hands over. An exception trace then shows the step that throws and the first 64 callers. A short chain, such as `handle` that calls `return! save x`, has the same trace as before.
+To keep complete stack traces for short chains, a tail `return!` awaits its callee for the first 64 tail calls in a row. From the 65th tail call, the chain hands over. An exception trace can also show the caller that awaits the result of the chain. A short chain, such as `handle` that calls `return! save x`, has the same trace as before.
 
 The builder also hands over before the limit when `RuntimeHelpers.TryEnsureSufficientExecutionStack()` returns false. This check protects a thread with a small stack.
 
@@ -85,8 +85,8 @@ A large limit keeps full stack traces for debugging. The stack check still makes
 The state-machine `cancellableTask`:
 
 1. `Source` keeps the callee in the struct `CancellableTaskSource<'T>`, so that `ReturnFromFinal` can find out if the callee is a `cancellableTask`.
-2. At the hand-over, the first step makes its task and copies its method builder. This copy is the promise of the chain.
-3. The step starts the callee with the promise. The callee completes the promise, not its own task.
+2. At hand-over, the first step shares its task with the chain if it ran synchronously. If it suspended, it awaits a separate promise with `ConfigureAwait(false)`. Its task can finish on a different thread after the last step returns.
+3. Each later step passes the same promise to the next step. A step that suspends completes its private task when it hands over or finishes. This lets the debugger remove the task from its list of active tasks.
 4. A loop on each thread starts the next step. A step that did not suspend makes its tail call inside the call of that loop. It records the callee and returns, and the loop starts the callee when the call returns. A step that suspended starts a new loop at its tail call, so its callee starts on the thread and the `TaskScheduler` where the step resumed. When the stack is low, a step that resumed inside the call of the loop records the callee and returns, as a step that did not suspend.
 5. At each hand-over, the loop captures the flow state of the step: its `ExecutionContext` (also when the step suppressed its flow), the flow suppression, and its `SynchronizationContext`. It applies this state before it starts the next step, so `AsyncLocal` values and the `SynchronizationContext` flow as in a normal call.
 6. The last step sets the result or the exception on the promise. A cancellation keeps the original `OperationCanceledException`.
@@ -116,6 +116,7 @@ This call keeps the caller alive until the callee completes. If you use this pat
 
 ## Limits
 
+- A builder that inherits `RuntimeCancellableTaskBuilder` awaits its callee. Its `Run` method can use a different implementation. Use the built-in runtime-async `cancellableTask` for deep tail recursion.
 - A callee that the builder cannot recognize is awaited as before. Examples are a curried call such as `return! f n ct`, and a callee inside a wrapper such as `CancellableTask.map`. Write `return! f n` to make a tail call.
 - A `Task` or a `ValueTask` has already started when the builder gets it, so a `return!` of a `Task` awaits it.
 - A step that resumes inline inside the code that made it suspend, for example at an awaiter that calls the continuation in `UnsafeOnCompleted`, starts one nested loop. A tail loop of such steps uses more stack at each step, until the stack is low. After that, each step gives its callee back to the loop, and the stack stops growing. Its callee then starts after the code that resumed the step returns.

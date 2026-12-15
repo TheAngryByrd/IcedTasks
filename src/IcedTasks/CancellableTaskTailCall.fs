@@ -6,15 +6,15 @@ open System.Threading
 open System.Threading.Tasks
 
 /// <summary>A CancellableTask that a tail <c>return!</c> in <c>cancellableTask</c> can continue in place.</summary>
-/// <remarks>The continued computation completes the task of the first computation in the chain.
-/// It does not make a task of its own.</remarks>
+/// <remarks>Only the last step supplies the result of the chain. A step that suspends
+/// also completes its private task when it hands over or finishes.</remarks>
 [<AbstractClass>]
 type TailCallableCancellableTask<'T>() =
     inherit FSharpFunc<CancellationToken, Task<'T>>()
 
     /// <summary>Starts this computation so that it completes <paramref name="promise"/>.</summary>
     /// <param name="cancellationToken">The token of the chain.</param>
-    /// <param name="promise">A copy of the method builder that owns the task of the chain.
+    /// <param name="promise">The method builder for the shared result of the chain.
     /// Its task must already exist.</param>
     abstract StartTailCall:
         cancellationToken: CancellationToken * promise: AsyncTaskMethodBuilder<'T> -> unit
