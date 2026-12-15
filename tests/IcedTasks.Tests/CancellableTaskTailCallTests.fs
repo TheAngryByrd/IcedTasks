@@ -675,6 +675,34 @@ module CancellableTaskTailCallTests =
 #endif
         ]
 
+    let private gatedLast (events: ConcurrentQueue<string>) =
+        let gate =
+            TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        let last: CancellableTask<int> =
+            cancellableTask {
+                let! value = gate.Task.WaitAsync(deadline)
+                events.Enqueue "last"
+                return value
+            }
+
+        gate, last
+
+    let private startBeforeCleanup
+        (gate: TaskCompletionSource<int>)
+        (events: ConcurrentQueue<string>)
+        (work: CancellableTask<int>)
+        =
+        let task = work CancellationToken.None
+
+        try
+            Expect.isFalse task.IsCompleted "The task waits for the last step"
+            Expect.isTrue events.IsEmpty "Cleanup has not started"
+        finally
+            gate.SetResult 5
+
+        task
+
     let private flowTests (name: string) (depth: unit -> int) =
         testList name [
             testCase "A cancelled token stops the tail call before the callee runs"
@@ -1317,15 +1345,27 @@ module CancellableTaskTailCallTests =
             <| fun () ->
                 let n = depth ()
 
+                let gate =
+                    TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+                let error = InvalidOperationException "save failed"
+
+                let last: CancellableTask<int> =
+                    cancellableTask { return! gate.Task.WaitAsync(deadline) }
+
                 let work: CancellableTask<int> =
                     cancellableTask {
                         try
-                            return! chain n -1 ignore (saveThatFails 0)
-                        with e ->
-                            return (if e.Message = "save failed" then 37 else -1)
+                            return! chain n -1 ignore last
+                        with e when Object.ReferenceEquals(e, error) ->
+                            return 37
                     }
 
-                Expect.equal (resultOf (work CancellationToken.None)) 37 "The result of the handler"
+                let task = work CancellationToken.None
+                let completed = task.IsCompleted
+                gate.SetException error
+                Expect.isFalse completed "The task waits for the last step"
+                Expect.equal (resultOf task) 37 "The result of the handler"
 
             testCase "A tail return! in a with handler runs the chain"
             <| fun () ->
@@ -1346,13 +1386,7 @@ module CancellableTaskTailCallTests =
             <| fun () ->
                 let n = depth ()
                 let events = ConcurrentQueue<string>()
-
-                let last: CancellableTask<int> =
-                    cancellableTask {
-                        do! Task.Yield()
-                        events.Enqueue "last"
-                        return 5
-                    }
+                let gate, last = gatedLast events
 
                 let work: CancellableTask<int> =
                     cancellableTask {
@@ -1362,7 +1396,8 @@ module CancellableTaskTailCallTests =
                             events.Enqueue "finally"
                     }
 
-                Expect.equal (resultOf (work CancellationToken.None)) 5 "The result of the chain"
+                let task = startBeforeCleanup gate events work
+                Expect.equal (resultOf task) 5 "The result of the chain"
 
                 Expect.sequenceEqual
                     events
@@ -1376,13 +1411,7 @@ module CancellableTaskTailCallTests =
             <| fun () ->
                 let n = depth ()
                 let events = ConcurrentQueue<string>()
-
-                let last: CancellableTask<int> =
-                    cancellableTask {
-                        do! Task.Yield()
-                        events.Enqueue "last"
-                        return 5
-                    }
+                let gate, last = gatedLast events
 
                 let work: CancellableTask<int> =
                     cancellableTask {
@@ -1394,7 +1423,8 @@ module CancellableTaskTailCallTests =
                         return! chain n -1 ignore last
                     }
 
-                Expect.equal (resultOf (work CancellationToken.None)) 5 "The result of the chain"
+                let task = startBeforeCleanup gate events work
+                Expect.equal (resultOf task) 5 "The result of the chain"
 
                 Expect.sequenceEqual
                     events
@@ -1410,18 +1440,8 @@ module CancellableTaskTailCallTests =
                 let n = depth ()
                 let events = ConcurrentQueue<string>()
 
-                let disposing =
-                    TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
-
-                let release =
-                    TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
-
-                let last: CancellableTask<int> =
-                    cancellableTask {
-                        do! Task.Yield()
-                        events.Enqueue "last"
-                        return 5
-                    }
+                let disposal = AsyncDisposalOutcome.ObservedDisposalSource()
+                let gate, last = gatedLast events
 
                 let work: CancellableTask<int> =
                     cancellableTask {
@@ -1429,18 +1449,30 @@ module CancellableTaskTailCallTests =
                             { new IAsyncDisposable with
                                 member _.DisposeAsync() =
                                     events.Enqueue "dispose"
-                                    disposing.SetResult()
-                                    ValueTask(release.Task :> Task)
+                                    disposal.ValueTask()
                             }
 
                         return! chain n -1 ignore last
                     }
 
-                let task = work CancellationToken.None
-                resultOf disposing.Task
-                Expect.isFalse task.IsCompleted "The task waits for the disposal"
-                release.SetResult()
+                let task =
+                    try
+                        let task = startBeforeCleanup gate events work
+
+                        resultOf (Task.WhenAny(disposal.ContinuationRegistered, task :> Task))
+                        |> ignore
+
+                        Expect.isTrue
+                            disposal.ContinuationRegistered.IsCompleted
+                            "The builder awaits disposal"
+
+                        Expect.isFalse task.IsCompleted "The task waits for the disposal"
+                        task
+                    finally
+                        disposal.Complete AsyncDisposalOutcome.DisposalSucceeds
+
                 Expect.equal (resultOf task) 5 "The result of the chain"
+                Expect.equal disposal.GetResultCalls 1 "The builder reads the disposal result once"
 
                 Expect.sequenceEqual
                     events
