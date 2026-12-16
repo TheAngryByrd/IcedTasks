@@ -64,6 +64,27 @@ type Awaitable =
     static member inline GetTaskAwaiter(t: System.Threading.Tasks.Task<'T>) = t.GetAwaiter()
 
 
+#if NET10_0_OR_GREATER
+/// <summary>Keeps the task for the current step and the promise for the chain in the tail-call builder.</summary>
+[<Struct; NoComparison; NoEquality>]
+type TailCallMethodBuilder<'T> =
+    [<DefaultValue(false)>]
+    val mutable Inner: AsyncTaskMethodBuilder<'T>
+
+    [<DefaultValue(false)>]
+    val mutable TailCallPromise: AsyncTaskMethodBuilder<'T>
+
+    [<DefaultValue>]
+    val mutable IsTailCall: bool
+
+    [<DefaultValue>]
+    val mutable TailDepth: int
+
+    member this.AwaitUnsafeOnCompleted<'StateMachine when 'StateMachine :> IAsyncStateMachine>
+        (awaiter: byref<ICriticalNotifyCompletion>, stateMachine: byref<'StateMachine>) =
+        this.Inner.AwaitUnsafeOnCompleted(&awaiter, &stateMachine)
+#endif
+
 /// <summary>Represents a builder for asynchronous methods.</summary>
 type MethodBuilder =
 
@@ -133,6 +154,7 @@ type MethodBuilder =
 
     /// <summary>Schedules the state machine to proceed to the next action when the specified awaiter completes.
     /// On .NET 6 and later, the .NET method builders get the awaiter with its own type, so they can use their fast paths for known awaiters.
+    /// On .NET 10 and later, the tail-call method builder passes the same typed awaiter to its inner builder.
     /// Other method builders get the awaiter as an <see cref="T:System.Runtime.CompilerServices.ICriticalNotifyCompletion"/>.</summary>
     /// <param name="builder">The method builder.</param>
     /// <param name="awaiter">The awaiter.</param>
@@ -172,6 +194,11 @@ type MethodBuilder =
                 &Unsafe.As<'Builder, PoolingAsyncValueTaskMethodBuilder<'TOverall>>(&builder)
 
             typed.AwaitUnsafeOnCompleted(&awaiter, &stateMachine)
+#if NET10_0_OR_GREATER
+        elif System.Type.op_Equality (typeof<'Builder>, typeof<TailCallMethodBuilder<'TOverall>>) then
+            let typed = &Unsafe.As<'Builder, TailCallMethodBuilder<'TOverall>>(&builder)
+            typed.Inner.AwaitUnsafeOnCompleted(&awaiter, &stateMachine)
+#endif
         elif System.Type.op_Equality (typeof<'Builder>, typeof<AsyncTaskMethodBuilder>) then
             let typed = &Unsafe.As<'Builder, AsyncTaskMethodBuilder>(&builder)
             typed.AwaitUnsafeOnCompleted(&awaiter, &stateMachine)

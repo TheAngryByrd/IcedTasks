@@ -323,6 +323,17 @@ module SuspensionAllocationTests =
             return i
         }
 
+    let private suspendingTailCallCancellableTask suspend n =
+        tailCallCancellableTask {
+            let mutable i = 0
+
+            while i < n do
+                do! InlineResumeAwaiter(suspend)
+                i <- i + 1
+
+            return i
+        }
+
     let private suspendingCancellableTaskWithToken suspend n =
         cancellableTask {
             let mutable i = 0
@@ -555,6 +566,11 @@ module SuspensionAllocationTests =
             <| fun () ->
                 expectNoAllocationPerSuspension (fun suspend n ->
                     result (suspendingCancellableTask suspend n CancellationToken.None) n
+                )
+            testCase "tailCallCancellableTask, bind of an awaiter"
+            <| fun () ->
+                expectNoAllocationPerSuspension (fun suspend n ->
+                    result (suspendingTailCallCancellableTask suspend n CancellationToken.None) n
                 )
             testCase "cancellableTask, bind of a function that takes the token"
             <| fun () ->

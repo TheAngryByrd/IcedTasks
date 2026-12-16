@@ -27,7 +27,7 @@ module private TailCallWorkload =
         }
 
     let rec tailCall yieldEachStep n sum : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             if n = 0 then
                 return sum
             else

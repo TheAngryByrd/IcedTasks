@@ -49,7 +49,7 @@ Topics:
 - [and! and MergeSources](and-bang-merge-sources.md) - concurrent start of `and!` operands.
 - [Background builders](background-builders.md) - thread pool escape.
 - [Runtime-async task builders](runtime-task.md) - the `net11.0` builders that the .NET runtime suspends.
-- [Tail calls](tail-calls.md) - tail `return!` in `cancellableTask` on `net10.0` and later.
+- [Tail calls](tail-calls.md) - tail `return!` in `tailCallCancellableTask` on `net10.0` and later.
 - [Namespaces and TFMs](namespaces-and-tfms.md) - AutoOpen modules, open forms, graph checking, polyfill namespaces, and `#if` guards.
 - [AsyncEx and ParallelAsync](asyncex-and-parallelasync.md) - the `Async` builders.
 - [Companion modules](companion-modules.md) - `map`, `bind`, `zip`, and other functions.

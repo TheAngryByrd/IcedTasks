@@ -6,7 +6,7 @@ open Expecto
 open IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskBase
 
 let private builder =
-    IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks.cancellableTask
+    IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks.tailCallCancellableTask
 
 let private leaf: CancellationToken -> Task<int> = builder { return 11 }
 
@@ -27,7 +27,7 @@ let private merges: CancellationToken -> Task<int> =
 
 [<Tests>]
 let tests =
-    testList "Runtime-async qualified cancellableTask" [
+    testList "Runtime-async qualified tailCallCancellableTask" [
         testCase
             "with only RuntimeCancellableTaskBase open, it binds and returns a cancellable task"
         <| fun () ->

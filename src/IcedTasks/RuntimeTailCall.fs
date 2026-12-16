@@ -8,7 +8,7 @@ open System.Threading
 open System.Threading.Tasks
 open IcedTasks
 
-/// <summary>A runtime-async <c>cancellableTask</c> that a tail <c>return!</c> can run as a step of a chain.</summary>
+/// <summary>A runtime-async <c>tailCallCancellableTask</c> that a tail <c>return!</c> can run as a step of a chain.</summary>
 [<Sealed>]
 type RuntimeTailCallable<'T>() =
     inherit FSharpFunc<CancellationToken, Task<'T>>()
@@ -19,8 +19,16 @@ type RuntimeTailCallable<'T>() =
     [<DefaultValue(false)>]
     val mutable Body: CancellationToken -> Task<'T>
 
+    member inline internal this.InvokeStep(cancellationToken) =
+        let task = this.Body cancellationToken
+
+        if isNull (box task) then
+            invalidOp "A runtime tail-call step returned a null task."
+
+        task
+
     /// <summary>Starts the computation with the supplied token.</summary>
-    override this.Invoke(cancellationToken) = this.Body cancellationToken
+    override this.Invoke(cancellationToken) = this.InvokeStep(cancellationToken)
 
 /// <summary>The tail-call state of one thread. It carries a tail call from <c>ReturnFromFinal</c> to <c>Run</c>,
 /// the depth and the driver from a caller to the <c>Body</c> that it calls next,
@@ -111,7 +119,7 @@ type RuntimeTailCallState private () =
         state.Step <- step
 
         try
-            callee.Body cancellationToken
+            callee.InvokeStep(cancellationToken)
         finally
             // A body that is not from Run does not clear the state at its start.
             state.Owner <- null
@@ -231,7 +239,7 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
 
     member private _.Task = promise.Task
 
-/// <summary>A CancellableTask as a source of the runtime-async <c>cancellableTask</c>.</summary>
+/// <summary>A CancellableTask as a source of the runtime-async <c>tailCallCancellableTask</c>.</summary>
 /// <remarks>The source keeps the CancellableTask object, so that a tail <c>return!</c> can find out if it is a
 /// <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1"/>.</remarks>
 [<Struct; NoComparison; NoEquality>]

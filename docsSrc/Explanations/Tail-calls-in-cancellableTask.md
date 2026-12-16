@@ -1,17 +1,21 @@
 ---
-title: Tail calls in cancellableTask
+title: Tail calls in tailCallCancellableTask
 category: Explanations
 categoryindex: 3
 index: 8
 ---
 
-# Tail calls in cancellableTask
+# Tail calls in tailCallCancellableTask
 
-F# developers often write a loop as a recursive function:
+Use `cancellableTask` for ordinary operations. Use `tailCallCancellableTask` for each recursive step that must run with limited stack space. Both builders return `CancellableTask<'T>`. Use the same implementation for all steps in a cycle, even across assemblies. The state-machine and runtime-async builders have the same name, but a call between them uses an ordinary await. A caller outside the cycle can use either builder to await the result.
+
+For example, this function counts down without keeping one frame per call.
 
 ```fsharp
+open IcedTasks
+
 let rec countDown (n: int) : CancellableTask<int> =
-    cancellableTask {
+    tailCallCancellableTask {
         if n = 0 then
             return 0
         else
@@ -24,74 +28,18 @@ Without tail calls, each `return!` awaits the next call. Each level then stays a
 - If the calls complete synchronously, each level adds frames to the stack. A deep loop can cause a `StackOverflowException`, and the process stops.
 - If the calls wait, each level keeps a task on the heap until the loop ends.
 
-In the `net10.0` and later builds of IcedTasks, `cancellableTask` makes a tail `return!` of another `cancellableTask` a tail call. The stack and the heap of a tail loop then stay the same size at any depth, with the exceptions in [Limits](#limits).
+In the `net10.0` and later builds of IcedTasks, `tailCallCancellableTask` makes a tail `return!` of another `tailCallCancellableTask` a tail call. The stack and the heap of a tail loop then stay the same size at any depth, with the exceptions in [Limits](#limits).
 
 ## Requirements
 
 A tail call occurs only when all of these conditions are true:
 
 - The project loads the `net10.0` or later build of IcedTasks.
-- The project compiles with F# 10 or later (`LangVersion` 10.0 or later). The builder members are inline, so the language version of your project decides.
+- The project compiles with F# 10 or later (`LangVersion` 10.0 or later). The builder members are inline, so the language version of your project decides. For [runtime async](../How-To-Guides/Use-runtime-async-task-builders.html) on .NET 11, set `<LangVersion>preview</LangVersion>`.
 - The `return!` is in tail position. F# 10 calls the builder method `ReturnFromFinal` for a `return!` in tail position, for example the last expression or a branch of an `if` or a `match`. A `return!` in the body of a `try`, or inside `use`, `for`, or `while`, is not in tail position.
-- The callee is a `cancellableTask` value that has not started, for example `countDown (n - 1)`.
+- Pass the cold `tailCallCancellableTask` function to `return!`, for example `return! countDown (n - 1)`. You can reuse the function. If you supply the token first, as in `return! work ct`, the builder gets a task and awaits it.
 
-In other cases, `return!` awaits the callee, as in earlier versions.
-
-## Migrate a derived builder
-
-This breaking change affects builders that inherit `CancellableTaskBuilder` or `RuntimeCancellableTaskBuilder` and define a custom `ReturnFrom`.
-The built-in `cancellableTask` needs no change. Existing binaries continue to work.
-
-For a tail `return!`, F# 10 and later call the inherited `ReturnFromFinal` unless the derived builder supplies a matching overload.
-This can bypass your custom `ReturnFrom` and change the result without a warning.
-If no overload accepts the value from `Source`, compilation can fail with `FS0041`.
-
-Check the type that `Source` returns for each custom `ReturnFrom` overload.
-
-### If the source type stays the same
-
-Add a matching `ReturnFromFinal` member that calls your custom `ReturnFrom`.
-For example, if `Source` returns `TaskAwaiter<int>`, add this member to the derived builder.
-
-```fsharp
-member inline this.ReturnFromFinal(x: System.Runtime.CompilerServices.TaskAwaiter<int>) =
-    this.ReturnFrom(x)
-```
-
-### If the builder inherits Source for a cancellable task
-
-On .NET 10 and later, the inherited `Source` for `CancellableTask<'T>` returns a struct in all F# language versions.
-This change can also bypass your custom `ReturnFrom` when `return!` is inside `try/finally`.
-Add both members below to the derived builder. Replace `int` with the result type of your computation.
-
-For a state-machine builder with a custom `ReturnFrom` that takes `CancellationToken -> TaskAwaiter<int>`, use `SourceAwaiter`.
-
-```fsharp
-member inline this.ReturnFrom(x: CancellableTaskSource<int>) =
-    this.ReturnFrom(this.SourceAwaiter(x.CancellableTask))
-
-member inline this.ReturnFromFinal(x: CancellableTaskSource<int>) =
-    this.ReturnFrom(x)
-```
-
-For a runtime-async builder with a custom `ReturnFrom` that takes `WithToken<TaskAwaiter<int>>`, use `SourceWithToken`.
-
-```fsharp
-member inline this.ReturnFrom(x: RuntimeCancellableTaskSource<int>) =
-    this.ReturnFrom(this.SourceWithToken(x.CancellableTask))
-
-member inline this.ReturnFromFinal(x: RuntimeCancellableTaskSource<int>) =
-    this.ReturnFrom(x)
-```
-
-After either migration, recompile the consumer. Check the result of a tail `return!` and a `return!` inside `try/finally`.
-
-## Migrate direct calls to Source
-
-On `net10.0` and later, a direct F# call to `cancellableTask.Source(f)` for a `CancellableTask<'T>` returns a struct. If your code needs the previous return type, change the call before you compile it again.
-
-- For the state-machine builder, use `cancellableTask.SourceAwaiter(f)`.
-- For the runtime-async builder, use `cancellableTask.SourceWithToken(f)`.
+If the caller or callee uses `cancellableTask`, the caller awaits the callee. In a mutual recursion, use `tailCallCancellableTask` in all functions in the cycle.
 
 ## The depth limit
 
@@ -111,6 +59,8 @@ The library reads the limit one time, when it first uses it. It uses the first v
 
 The value must be an integer of 0 or more. Set it to 0 to hand over at the first eligible tail call. An invalid value selects 64. If the `AppContext` value is invalid, the library does not read the environment variable.
 
+A larger limit can keep more waiting tasks alive. If each step suspends, the stack can have space for the next call while the chain keeps one waiting task per step up to the limit.
+
 To set the `AppContext` setting in your project file:
 
 ```xml
@@ -129,16 +79,16 @@ A large limit keeps full stack traces for debugging. The stack check still makes
 
 ## How a tail call works
 
-The state-machine `cancellableTask`:
+The state-machine `tailCallCancellableTask`:
 
-1. `Source` keeps the callee in the struct `CancellableTaskSource<'T>`, so that `ReturnFromFinal` can find out if the callee is a `cancellableTask`.
+1. `Source` keeps the callee in the struct `CancellableTaskSource<'T>`, so that `ReturnFromFinal` can find out if the callee is a `tailCallCancellableTask`.
 2. At hand-over, the first step shares its task with the chain if it ran synchronously. If it suspended, it awaits a separate promise with `ConfigureAwait(false)`. Its task can finish on a different thread after the last step returns.
 3. Each later step passes the same promise to the next step. A step that suspends completes its private task when it hands over or finishes. This lets the debugger remove the task from its list of active tasks.
 4. A loop on each thread starts the next step. A step that did not suspend makes its tail call inside the call of that loop. It records the callee and returns, and the loop starts the callee when the call returns. A step that suspended starts a new loop at its tail call, so its callee starts on the thread and the `TaskScheduler` where the step resumed. When the stack is low, a step that resumed inside the call of the loop records the callee and returns, as a step that did not suspend.
 5. At each hand-over, the loop captures the flow state of the step: its `ExecutionContext` (also when the step suppressed its flow), the flow suppression, and its `SynchronizationContext`. It applies this state before it starts the next step, so `AsyncLocal` values and the `SynchronizationContext` flow as in a normal call.
 6. The last step sets the result or the exception on the promise. A cancellation keeps the original `OperationCanceledException`.
 
-The runtime-async `cancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.0`) cannot give its task to another step, because the runtime owns that task. Its `Run` method reads the callee that `ReturnFromFinal` stores for the current thread. Below the depth limit, `Run` awaits the callee. At the limit, a driver loop runs the remaining steps:
+The runtime-async `tailCallCancellableTask` in `IcedTasks.Polyfill.RuntimeTask` (`net11.0`) cannot give its task to another step, because the runtime owns that task. Its `Run` method reads the callee that `ReturnFromFinal` stores for the current thread. Below the depth limit, `Run` awaits the callee. At the limit, a driver loop runs the remaining steps:
 
 1. A step that did not suspend makes its tail call inside its `Body` call from the loop. It gives the callee back to the loop. The loop applies the flow state of the step and starts the callee when the call returns.
 2. The driver checks the chain, the step number, and the location of the step number in the stack frame. A step can resume on the same thread before the original call returns. The resumed step has a different frame. It starts the callee immediately on the thread and scheduler where it resumed. If the stack is low, the original loop can take the call instead.
@@ -163,11 +113,11 @@ This call keeps the caller alive until the callee completes. If you use this pat
 
 ## Limits
 
-- A builder that inherits `RuntimeCancellableTaskBuilder` awaits its callee. Its `Run` method can use a different implementation. Use the built-in runtime-async `cancellableTask` for deep tail recursion.
+- A builder that inherits `RuntimeTailCallCancellableTaskBuilder` awaits its callee. Its `Run` method can use a different implementation. Use the built-in runtime-async `tailCallCancellableTask` for deep tail recursion.
 - A callee that the builder cannot recognize is awaited as before. Examples are a curried call such as `return! f n ct`, and a callee inside a wrapper such as `CancellableTask.map`. Write `return! f n` to make a tail call.
-- A `Task` or a `ValueTask` has already started when the builder gets it, so a `return!` of a `Task` awaits it.
+- A `Task` or a `ValueTask` does not contain a tail-call step. The builder awaits it.
 - A step that resumes inline inside the code that made it suspend, for example at an awaiter that calls the continuation in `UnsafeOnCompleted`, starts one nested loop. A tail loop of such steps uses more stack at each step, until the stack is low. After that, each step gives its callee back to the loop, and the stack stops growing. Its callee then starts after the code that resumed the step returns.
-- The other builders, such as `cancellableValueTask`, `backgroundCancellableTask`, and `coldTask`, do not have tail calls.
+- The other builders, such as `cancellableTask`, `cancellableValueTask`, `backgroundCancellableTask`, and `coldTask`, do not have tail calls.
 - Only the computation expression should call `ReturnFromFinal`. A direct call can leave a callee on the thread. A new body clears it at entry. A body that resumes on that thread can take the wrong callee.
 - The `[<TailCall>]` attribute (warning FS3569) cannot check these builders. It reports a warning on each `return!` of an inline builder, also on a correct tail call.
 
@@ -175,16 +125,6 @@ This call keeps the caller alive until the callee completes. If you use this pat
 
 Use a `while` loop when you can express the same work in either form. A tail call limits stack use, but each step can still allocate memory.
 
-In a .NET 11 Release benchmark on 16 December 2026, both loops computed the sum of 128 integers without suspension.
-The state-machine `while` loop allocated 216 B per sum. Tail recursion allocated 19,128 B.
-With runtime async, the `while` loop allocated 128 B and tail recursion allocated 13,120 B.
-These figures measure total allocation. They do not show how much memory stays in use at one time.
-See the [benchmarks for both builders](https://github.com/TheAngryByrd/IcedTasks/pull/90) for the workload and comparison with earlier code.
+The state-machine version of `tailCallCancellableTask` stores the current step, the promise for the chain, and the depth in `TailCallMethodBuilder`. The runtime-async version creates a callable and checks the thread state. Both versions pay this cost even if the body has no tail calls.
 
-The state machine data of the cancellable builders has three new fields. In the `net10.0` build, a start that suspends allocates about 16 B more in `cancellableTask` and `backgroundCancellableTask`, and about 24 B more in `cancellableValueTask`. These numbers come from one measurement of a start with one suspended `let!` on 2026-11-30.
-
-The runtime-async `cancellableTask` allocates a driver when the chain passes the depth limit. The driver adds a continuation for each step that still waits when its `Body` call returns.
-
-In a separate .NET 11 Release benchmark on 16 December 2026, each invocation created and ran the outer runtime-async computation.
-It used `return!` with a stored, synchronous `cancellableTask<int>` that returned 42.
-The complete invocation allocated 200 B on this branch and 176 B on `master` at `090b846`.
+The ordinary builders use their original state and entry points. The [benchmarks](https://github.com/TheAngryByrd/IcedTasks/tree/cancellabletask-tail-calls/benchmarks/FSharpBenchmarks) compare a `while` loop in `cancellableTask` with recursion in `tailCallCancellableTask`.

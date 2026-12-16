@@ -43,6 +43,7 @@ Related guides:
 | `coldTask` (open `IcedTasks.Polyfill.RuntimeTask`) | `unit -> Task<'T>` | net11.0+ | Cold | Multiple | Multiple | Explicit | Explicit | Yes | Yes | Yes |
 | `backgroundColdTask` (open `IcedTasks.Polyfill.RuntimeTask`) | `unit -> Task<'T>` | net11.0+ | Cold | Multiple | Multiple | Explicit | Explicit | Yes | Yes | Yes |
 | `cancellableTask` (open `IcedTasks.Polyfill.RuntimeTask`) | `CancellationToken -> Task<'T>` | net11.0+ | Cold | Multiple | Multiple | Implicit | Implicit | Yes | Yes | Yes |
+| `tailCallCancellableTask` (open `IcedTasks.Polyfill.RuntimeTask`) | `CancellationToken -> Task<'T>` | net11.0+ | Cold | Multiple | Multiple | Implicit | Implicit | Yes | Yes | Yes |
 | `backgroundCancellableTask` (open `IcedTasks.Polyfill.RuntimeTask`) | `CancellationToken -> Task<'T>` | net11.0+ | Cold | Multiple | Multiple | Implicit | Implicit | Yes | Yes | Yes |
 | `cancellableValueTask` (open `IcedTasks.Polyfill.RuntimeTask`) | `CancellationToken -> ValueTask<'T>` | net11.0+ | Cold | Once per start | Multiple | Implicit | Implicit | Yes | Yes | Yes |
 | `vTask` | `ValueTask<'T>` | netstandard2.0 | Hot | Once | Once-start | Explicit | Explicit | Yes | Yes | Yes |
@@ -53,6 +54,7 @@ Related guides:
 | `coldTask` | `unit -> Task<'T>` | netstandard2.0 | Cold | Multiple | Multiple | Explicit | Explicit | Yes | Yes | No |
 | `backgroundColdTask` | `unit -> Task<'T>` | netstandard2.0 | Cold | Multiple | Multiple | Explicit | Explicit | Yes | Yes | No |
 | `cancellableTask` | `CancellationToken -> Task<'T>` | netstandard2.0 | Cold | Multiple | Multiple | Implicit | Implicit | Yes | Yes | Yes |
+| `tailCallCancellableTask` | `CancellationToken -> Task<'T>` | net10.0+ | Cold | Multiple | Multiple | Implicit | Implicit | Yes | Yes | Yes |
 | `backgroundCancellableTask` | `CancellationToken -> Task<'T>` | netstandard2.0 | Cold | Multiple | Multiple | Implicit | Implicit | No | Yes | Yes |
 | `cancellableValueTask` | `CancellationToken -> ValueTask<'T>` | netstandard2.0 | Cold | Once per start | Multiple | Implicit | Implicit | Yes | Yes | Yes |
 | `cancellablePoolingValueTask` | `CancellationToken -> ValueTask<'T>` | net6.0+ | Cold | Once per start | Multiple | Implicit | Implicit | Yes | Yes | Yes |
@@ -90,6 +92,8 @@ Use `valueTaskUnit` when the operation returns a non-generic `ValueTask` instead
 ## Use cancellableTask or cancellableValueTask when cancellation is part of the operation
 
 Use `cancellableTask` when the caller must provide a `CancellationToken` and the result should be a `Task<'T>`.
+
+For deep recursion, use [`tailCallCancellableTask`](Tail-calls-in-cancellableTask.html) for every step in the cycle. Use a tail `return!` to call the next step. An ordinary `cancellableTask` step breaks the chain.
 
 Use `cancellableValueTask` when the same cancellation model should return `ValueTask<'T>`, usually because the operation might complete synchronously.
 

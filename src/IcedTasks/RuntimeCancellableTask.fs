@@ -458,7 +458,7 @@ module RuntimeCancellableTaskBase =
             member inline _.Source([<InlineIfLambda>] coldTask: unit -> Task) =
                 WithToken(fun _ -> (coldTask ()).GetAwaiter())
 
-/// <summary>Contains the runtime-async <c>cancellableTask</c>, <c>backgroundCancellableTask</c>, and <c>cancellableValueTask</c> builders.</summary>
+/// <summary>Contains the runtime-async <c>cancellableTask</c>, <c>tailCallCancellableTask</c>, <c>backgroundCancellableTask</c>, and <c>cancellableValueTask</c> builders.</summary>
 /// <remarks>
 /// Open <c>IcedTasks.Polyfill.RuntimeTask</c> to use these builders in place of the IcedTasks state-machine builders.
 /// The project that opens the namespace must target <c>net11.0</c> or later and set <c>LangVersion</c> to <c>preview</c>.
@@ -477,13 +477,37 @@ module RuntimeCancellableTasks =
     /// <remarks>
     /// Each call runs the computation again with the token that the caller gives.
     /// If the token is cancelled at the call, the task is cancelled and the computation does not run.
-    /// In a derived builder, add a matching <c>ReturnFromFinal</c> for each custom <c>ReturnFrom</c>. If <c>Source</c> now returns a struct, also add a <c>ReturnFrom</c> overload for that struct.
     /// </remarks>
     type RuntimeCancellableTaskBuilder() =
         inherit RuntimeCancellableTaskBuilderBase()
 
         /// <summary>Returns a function that runs the computation as a runtime-async method with the token that it gets.</summary>
-        /// <remarks>A tail <c>return!</c> of a runtime-async <c>cancellableTask</c> is awaited here until the chain reaches
+        [<NoDynamicInvocation>]
+        member inline _.Run
+            ([<InlineIfLambda>] code: CancellationToken -> 'T)
+            : CancellationToken -> Task<'T> =
+            fun ct ->
+                if ct.IsCancellationRequested then
+                    Task.FromCanceled<'T>(ct)
+                else
+                    __runtimeAsyncReturn (code ct)
+
+        /// <summary>Calls the cancellable task with the ambient token when the builder binds it.</summary>
+        /// <remarks>This member is on the builder type so that type inference prefers <c>CancellationToken -> Task&lt;'T&gt;</c>.</remarks>
+        [<NoDynamicInvocation>]
+        member inline _.Source([<InlineIfLambda>] cancellableTask: CancellationToken -> Task<'T>) =
+            WithToken(fun ct -> (cancellableTask ct).GetAwaiter())
+
+    /// <summary>Builds a runtime-async cancellable task that can hand over a tail call to another step.</summary>
+    /// <remarks>
+    /// Each call runs the computation again with the token that the caller gives.
+    /// If the token is cancelled at the call, the task is cancelled and the computation does not run.
+    /// </remarks>
+    type RuntimeTailCallCancellableTaskBuilder() =
+        inherit RuntimeCancellableTaskBuilderBase()
+
+        /// <summary>Returns a function that runs the computation as a runtime-async method with the token that it gets.</summary>
+        /// <remarks>A tail <c>return!</c> of a runtime-async <c>tailCallCancellableTask</c> is awaited here until the chain reaches
         /// <c>CancellableTaskTailCallDepth.Bind</c> tail calls or the stack is low. After that, a driver runs the rest of the chain.
         /// A derived builder awaits each callee, even if it inherits this method.</remarks>
         [<NoDynamicInvocation>]
@@ -535,7 +559,7 @@ module RuntimeCancellableTasks =
 
                                         let next =
                                             try
-                                                callee.Body ct
+                                                callee.InvokeStep(ct)
                                             finally
                                                 state.Owner <- null
                                                 state.Depth <- 0
@@ -556,27 +580,16 @@ module RuntimeCancellableTasks =
 
         /// <summary>Keeps the cancellable task as a source, so that a tail <c>return!</c> can find out if it comes from this builder.</summary>
         /// <remarks>This member is on the builder type so that type inference prefers <c>CancellationToken -> Task&lt;'T&gt;</c>.</remarks>
-        [<NoDynamicInvocation; CompiledName("SourceCancellableTask")>]
+        [<NoDynamicInvocation>]
         member inline _.Source
             (cancellableTask: CancellationToken -> Task<'T>)
             : RuntimeCancellableTaskSource<'T> =
             { CancellableTask = cancellableTask }
 
-        /// <summary>Calls the cancellable task with the ambient token when the builder binds it.</summary>
-        /// <remarks>Keeps the compiled method <c>Source</c> of 0.12.0-beta002 for compiled callers.
-        /// Computation expressions use <c>Source</c>, which returns <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTaskSource`1"/>.</remarks>
-        [<NoDynamicInvocation;
-          CompiledName("Source");
-          System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)>]
-        member inline _.SourceWithToken
-            ([<InlineIfLambda>] cancellableTask: CancellationToken -> Task<'T>)
-            =
-            WithToken(fun ct -> (cancellableTask ct).GetAwaiter())
-
     // Same module as the type, so the compiler adds these members to the type: callers need no extra open.
-    type RuntimeCancellableTaskBuilder with
+    type RuntimeTailCallCancellableTaskBuilder with
 
-        /// <summary>Puts a tail call to a runtime-async <c>cancellableTask</c> in the slot that <c>Run</c> reads.
+        /// <summary>Puts a tail call to a runtime-async <c>tailCallCancellableTask</c> in the slot that <c>Run</c> reads.
         /// A derived builder awaits the callee because its <c>Run</c> can use a different protocol.</summary>
         /// <remarks>Only the computation expression calls this member, for a <c>return!</c> in tail position.
         /// A direct call can leave a callee on the thread. A body that resumes there can take that callee.
@@ -591,7 +604,7 @@ module RuntimeCancellableTasks =
 
                 match box source.CancellableTask with
                 | :? RuntimeTailCallable<'T> as callee when
-                    this.GetType() = typeof<RuntimeCancellableTaskBuilder>
+                    this.GetType() = typeof<RuntimeTailCallCancellableTaskBuilder>
                     ->
                     RuntimeTailCallState.Current.Next <- box callee
                     Unchecked.defaultof<'T>
@@ -730,6 +743,9 @@ module RuntimeCancellableTasks =
 
     /// <summary>Builds a cancellable task, <c>CancellationToken -> Task&lt;'T&gt;</c>, as a .NET runtime-async method.</summary>
     let cancellableTask = RuntimeCancellableTaskBuilder()
+
+    /// <summary>Builds a runtime-async cancellable task with bounded stack use for recursive tail calls to the same builder.</summary>
+    let tailCallCancellableTask = RuntimeTailCallCancellableTaskBuilder()
 
     /// <summary>Builds a cancellable task, <c>CancellationToken -> Task&lt;'T&gt;</c>, as a .NET runtime-async method that does not run on the caller context.</summary>
     let backgroundCancellableTask = RuntimeBackgroundCancellableTaskBuilder()

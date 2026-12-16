@@ -32,7 +32,7 @@ Run this command from `benchmarks/FSharpBenchmarks` on .NET 11 to compare both b
 dotnet run -c Release -f net11.0 -- --runtime-async --filter "*WhileVsTailCallBenchmarks*" "*CancellableTaskCallBenchmarks*" --launchCount 3
 ```
 
-`WhileVsTailCallBenchmarks` measures one sum from `Count` down to 1. The `while` loop is the baseline. The recursive version uses a tail `return!`. The counts 16 and 128 are below and above the default [depth limit](../builders/tail-calls.md). When `YieldEachStep` is true, both versions call `Task.Yield()` before each addition. Setup checks both sums against `Count * (Count + 1) / 2`. Compare times and allocations per complete sum for the same builder, count, and yield setting. Allocated bytes do not measure peak live memory.
+`WhileVsTailCallBenchmarks` measures one sum from `Count` down to 1. The `while` loop in `cancellableTask` is the baseline. The recursive version uses a tail `return!` in `tailCallCancellableTask`. The counts 16 and 128 are below and above the default [depth limit](../builders/tail-calls.md). When `YieldEachStep` is true, both versions call `Task.Yield()` before each addition. Setup checks both sums against `Count * (Count + 1) / 2`. Compare times and allocations per complete sum for the same builder, count, and yield setting. Allocated bytes do not measure peak live memory.
 
 `CancellableTaskCallBenchmarks` measures a single `return!`, a `let!` followed by `return`, and two inputs with `and!`. Each invocation builds and runs the outer computation. The stored leaves return 42 and 43. Setup checks that `and!` gives 85, so a repeated input fails the check.
 

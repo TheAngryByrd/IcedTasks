@@ -103,26 +103,21 @@ let private compareWithBaseline
     Expect.isNonEmpty baseline $"The 0.11.9 {baselineFramework} baseline file must exist."
 
     let additions = readEntries (publicApiFile $"additions-{targetFramework}.txt")
-    let removals = readEntries (publicApiFile $"removals-{targetFramework}.txt")
 
     let actual =
         PublicApiListing.withMetadata assemblyPath dependencyDirectories PublicApiListing.describe
         |> Set.ofList
 
-    let removed = Set.difference baseline actual
-    let missing = Set.difference removed removals
-    let staleRemovals = Set.difference removals removed
+    let missing = Set.difference baseline actual
     let added = Set.difference actual baseline
     let unlisted = Set.difference added additions
     let staleAdditions = Set.difference additions added
 
     let report = [
         if not missing.IsEmpty then
-            $"""Entries of the 0.11.9 {baselineFramework} API that the {targetFramework} build does not have:{Environment.NewLine}{lines "-" missing}{Environment.NewLine}List each accepted removal in removals-{targetFramework}.txt."""
+            $"""Entries of the 0.11.9 {baselineFramework} API that the {targetFramework} build does not have:{Environment.NewLine}{lines "-" missing}"""
         if not unlisted.IsEmpty then
             $"""Entries that the {targetFramework} build adds and that additions-{targetFramework}.txt does not list:{Environment.NewLine}{lines "+" unlisted}"""
-        if not staleRemovals.IsEmpty then
-            $"""Entries of removals-{targetFramework}.txt that the build still has:{Environment.NewLine}{lines "?" staleRemovals}"""
         if not staleAdditions.IsEmpty then
             $"""Entries of additions-{targetFramework}.txt that the build does not add:{Environment.NewLine}{lines "?" staleAdditions}"""
     ]

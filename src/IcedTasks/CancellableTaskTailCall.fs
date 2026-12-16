@@ -5,7 +5,7 @@ open System.Runtime.CompilerServices
 open System.Threading
 open System.Threading.Tasks
 
-/// <summary>A CancellableTask that a tail <c>return!</c> in <c>cancellableTask</c> can continue in place.</summary>
+/// <summary>A CancellableTask that a tail <c>return!</c> in <c>tailCallCancellableTask</c> can continue in place.</summary>
 /// <remarks>Only the last step supplies the result of the chain. A step that suspends
 /// also completes its private task when it hands over or finishes.</remarks>
 [<AbstractClass>]
@@ -22,7 +22,7 @@ type TailCallableCancellableTask<'T>() =
     /// <summary>Starts this computation with its own task, as the tail call at <paramref name="depth"/> of a chain.</summary>
     abstract InvokeAtDepth: cancellationToken: CancellationToken * depth: int -> Task<'T>
 
-/// <summary>Limits for tail calls in <c>cancellableTask</c>.</summary>
+/// <summary>Limits for tail calls in <c>tailCallCancellableTask</c>.</summary>
 [<RequireQualifiedAccess>]
 module CancellableTaskTailCallDepth =
 
@@ -207,7 +207,7 @@ type CancellableTaskTailCall<'T> private () =
                 CancellableTaskTailCall<'T>.pending <- previousPending
                 entry.Apply()
 
-/// <summary>A CancellableTask as a source of <c>cancellableTask</c>.</summary>
+/// <summary>A CancellableTask as a source of <c>tailCallCancellableTask</c>.</summary>
 /// <remarks>The source keeps the CancellableTask object, so that a tail <c>return!</c> can find out if it is
 /// a <see cref="T:IcedTasks.TailCallableCancellableTask`1"/>.</remarks>
 [<Struct; NoComparison; NoEquality>]

@@ -27,21 +27,6 @@ module CancellableTaskBase =
 
         [<DefaultValue(false)>]
         val mutable MethodBuilder: 'Builder
-#if NET10_0_OR_GREATER
-
-        /// <summary>The promise that receives the result of the tail-call chain.</summary>
-        /// <remarks>If the first step suspended, it awaits a separate promise. Otherwise it shares its method builder.</remarks>
-        [<DefaultValue(false)>]
-        val mutable TailCallPromise: 'Builder
-
-        /// <summary>True when a tail call started this step. It passes on <c>TailCallPromise</c> or completes it.</summary>
-        [<DefaultValue(false)>]
-        val mutable IsTailCall: bool
-
-        /// <summary>The number of tail calls in a row that bound their callee before this step.</summary>
-        [<DefaultValue(false)>]
-        val mutable TailDepth: int
-#endif
 
         /// <summary>Throws a <see cref="T:System.OperationCanceledException" /> if this token has had cancellation requested.</summary>
         /// <exception cref="T:System.OperationCanceledException">The token has had cancellation requested.</exception>

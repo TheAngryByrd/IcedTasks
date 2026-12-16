@@ -89,7 +89,7 @@ module CancellableTaskTailCallTests =
         + 20
 
     let rec private framesAt (n: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             if n = 0 then
                 return StackTrace().FrameCount
             else
@@ -120,7 +120,7 @@ module CancellableTaskTailCallTests =
         resultOf (framesAt n CancellationToken.None)
 
     let rec private sumTo (acc: int64) (n: int) : CancellableTask<int64> =
-        cancellableTask {
+        tailCallCancellableTask {
             if n = 0 then
                 return acc
             else
@@ -133,7 +133,7 @@ module CancellableTaskTailCallTests =
 
     /// A tail loop in which each step first binds a synchronous tail chain that passes the depth limit.
     let rec private framesAfterInnerChain (n: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             let! _ =
                 sumTo
                     0L
@@ -148,7 +148,7 @@ module CancellableTaskTailCallTests =
 
     /// A tail loop in which each step starts a computation and does not await it.
     let rec private framesAfterStart (start: unit -> Task) (n: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             start ()
             |> ignore
 
@@ -172,7 +172,7 @@ module CancellableTaskTailCallTests =
         member _.GetAwaiter() = InlineResumeAwaiter()
 
     let rec private inlineResumeLoop (n: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             let! one = InlineResume()
 
             if n = 0 then
@@ -182,13 +182,13 @@ module CancellableTaskTailCallTests =
         }
 
     let rec private isEven (n: int) : CancellableTask<bool> =
-        cancellableTask { if n = 0 then return true else return! isOdd (n - 1) }
+        tailCallCancellableTask { if n = 0 then return true else return! isOdd (n - 1) }
 
     and private isOdd (n: int) : CancellableTask<bool> =
-        cancellableTask { if n = 0 then return false else return! isEven (n - 1) }
+        tailCallCancellableTask { if n = 0 then return false else return! isEven (n - 1) }
 
     let rec private yieldLoop (n: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             do! Task.Yield()
 
             if n = 0 then
@@ -199,7 +199,7 @@ module CancellableTaskTailCallTests =
         }
 
     let rec private yieldTailLoop (acc: int) (n: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             do! Task.Yield()
 
             if n = 0 then
@@ -209,10 +209,10 @@ module CancellableTaskTailCallTests =
         }
 
     let rec private curried (n: int) (ct: CancellationToken) : Task<int> =
-        (cancellableTask { if n = 0 then return n else return! curried (n - 1) }) ct
+        (tailCallCancellableTask { if n = 0 then return n else return! curried (n - 1) }) ct
 
     let rec private throwAt (error: exn) (n: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             if n = 0 then
                 return raise error
             else
@@ -220,13 +220,13 @@ module CancellableTaskTailCallTests =
         }
 
     let private saveThatFails (_: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             do! Task.Yield()
             return failwith "save failed"
         }
 
     let private handleThenSave (x: int) : CancellableTask<int> =
-        cancellableTask {
+        tailCallCancellableTask {
             let y = x + 1
             return! saveThatFails y
         }
@@ -261,7 +261,8 @@ module CancellableTaskTailCallTests =
 
                 work ()
 
-    let private plusOne (x: int) : CancellableTask<int> = cancellableTask { return x + 1 }
+    let private plusOne (x: int) : CancellableTask<int> =
+        tailCallCancellableTask { return x + 1 }
 
     /// A chain of n tail calls that runs change in the step that has n = changeAt, then returns! last.
     let rec private chain
@@ -270,7 +271,7 @@ module CancellableTaskTailCallTests =
         (change: unit -> unit)
         (last: CancellableTask<'T>)
         : CancellableTask<'T> =
-        cancellableTask {
+        tailCallCancellableTask {
             if n = 0 then
                 return! last
             else
@@ -287,7 +288,7 @@ module CancellableTaskTailCallTests =
         (change: unit -> unit)
         (last: CancellableTask<'T>)
         : CancellableTask<'T> =
-        cancellableTask {
+        tailCallCancellableTask {
             if n = 0 then
                 return! last
             else
@@ -312,10 +313,10 @@ module CancellableTaskTailCallTests =
                         restored <- true
                 )
 
-            let last = cancellableTask { return restored }
+            let last = tailCallCancellableTask { return restored }
 
             let step =
-                cancellableTask {
+                tailCallCancellableTask {
                     marker.Value <- 1
 
                     if tail then
@@ -333,16 +334,16 @@ module CancellableTaskTailCallTests =
 #if !TEST_RUNTIME_ASYNC
     let private gatedStep dynamic (gate: Task<int>) (target: obj) (last: CancellableTask<int>) =
         if dynamic then
-            CancellableTaskBuilder.RunDynamic(
-                cancellableTask.Bind(
+            TailCallCancellableTaskBuilder.RunDynamic(
+                tailCallCancellableTask.Bind(
                     (fun (_: CancellationToken) -> gate.GetAwaiter()),
                     fun _ ->
                         GC.KeepAlive target
-                        cancellableTask.ReturnFromFinal(cancellableTask.Source last)
+                        tailCallCancellableTask.ReturnFromFinal(tailCallCancellableTask.Source last)
                 )
             )
         else
-            cancellableTask {
+            tailCallCancellableTask {
                 let! _ = gate
                 GC.KeepAlive target
                 return! last
@@ -357,7 +358,7 @@ module CancellableTaskTailCallTests =
                 (fun () ->
                     let target = obj ()
                     let gate = TaskCompletionSource<int>()
-                    let last = cancellableTask { return! finish.Task }
+                    let last = tailCallCancellableTask { return! finish.Task }
                     let work = gatedStep dynamic gate.Task target last CancellationToken.None
                     gate.SetResult 1
                     Expect.isFalse work.IsCompleted "The first step must wait for the last step"
@@ -398,13 +399,13 @@ module CancellableTaskTailCallTests =
 
             let last =
                 if dynamic then
-                    CancellableTaskBuilder.RunDynamic(
-                        cancellableTask.ReturnFrom(fun (_: CancellationToken) ->
+                    TailCallCancellableTaskBuilder.RunDynamic(
+                        tailCallCancellableTask.ReturnFrom(fun (_: CancellationToken) ->
                             finish.Task.GetAwaiter()
                         )
                     )
                 else
-                    cancellableTask { return! finish.Task }
+                    tailCallCancellableTask { return! finish.Task }
 
             let middle = gatedStep dynamic gate.Task (obj ()) last
             let work = chain 0 -1 ignore middle CancellationToken.None
@@ -568,13 +569,13 @@ module CancellableTaskTailCallTests =
                     $"Frames at depth 1000: {shallow}, at depth 5000: {deep}."
 
             testCase
-                "A tail loop whose steps each start a cancellableTask that suspends, and do not await it, has the same number of frames at depth 1000 and 5000"
+                "A tail loop whose steps each start a tailCallCancellableTask that suspends, and do not await it, has the same number of frames at depth 1000 and 5000"
             <| fun () ->
                 requireLimitBetween 0 1000
                 let gate = TaskCompletionSource<int>()
 
                 let start () =
-                    (cancellableTask {
+                    (tailCallCancellableTask {
                         let! value = gate.Task
                         return value
                     })
@@ -783,7 +784,7 @@ module CancellableTaskTailCallTests =
     /// A task that a source extension gives to the source of the runtime-async task builder.
     type ThroughTaskSource<'T> = ThroughTaskSource of Task<'T>
 
-    type RuntimeCancellableTaskBuilder with
+    type RuntimeTailCallCancellableTaskBuilder with
         member inline _.Source(ThroughTaskSource gate) = task.Source gate
 #endif
 
@@ -798,7 +799,7 @@ module CancellableTaskTailCallTests =
         [
             "A configured task",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
                     let! _ = gate.ConfigureAwait(false)
                     resumed ()
@@ -806,7 +807,7 @@ module CancellableTaskTailCallTests =
                 }
             "A Task<'T>",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
                     let! _ = gate
                     resumed ()
@@ -814,7 +815,7 @@ module CancellableTaskTailCallTests =
                 }
             "A Task",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
                     do! (gate :> Task)
                     resumed ()
@@ -822,7 +823,7 @@ module CancellableTaskTailCallTests =
                 }
             "A ValueTask<'T>",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
                     let! _ = ValueTask<int>(gate)
                     resumed ()
@@ -830,7 +831,7 @@ module CancellableTaskTailCallTests =
                 }
             "A ValueTask",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
                     do! ValueTask(gate :> Task)
                     resumed ()
@@ -838,7 +839,7 @@ module CancellableTaskTailCallTests =
                 }
             "The DisposeAsync of a use",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
 
                     if not gate.IsCompleted then
@@ -854,7 +855,7 @@ module CancellableTaskTailCallTests =
                 }
             "The MoveNextAsync of a for",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
 
                     for _ in emptyAfter gate do
@@ -866,22 +867,25 @@ module CancellableTaskTailCallTests =
 #if !TEST_RUNTIME_ASYNC
             "A step from RunDynamic",
             fun suspend gate resumed callee ->
-                CancellableTaskBuilder.RunDynamic(
-                    cancellableTask.Delay(fun () ->
+                TailCallCancellableTaskBuilder.RunDynamic(
+                    tailCallCancellableTask.Delay(fun () ->
                         suspend ()
 
-                        cancellableTask.Bind(
+                        tailCallCancellableTask.Bind(
                             (fun (_: CancellationToken) -> gate.ConfigureAwait(false).GetAwaiter()),
                             fun (_: int) ->
                                 resumed ()
-                                cancellableTask.ReturnFromFinal(cancellableTask.Source callee)
+
+                                tailCallCancellableTask.ReturnFromFinal(
+                                    tailCallCancellableTask.Source callee
+                                )
                         )
                     )
                 )
 #else
             "A source extension that gives the task to the runtime task builder",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
                     let! _ = ThroughTaskSource gate
                     resumed ()
@@ -889,7 +893,7 @@ module CancellableTaskTailCallTests =
                 }
             "An inline helper that awaits the task directly",
             fun suspend gate resumed callee ->
-                cancellableTask {
+                tailCallCancellableTask {
                     suspend ()
                     let _ = awaitDirect gate
                     resumed ()
@@ -903,7 +907,7 @@ module CancellableTaskTailCallTests =
             TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
 
         let last: CancellableTask<int> =
-            cancellableTask {
+            tailCallCancellableTask {
                 let! value = gate.Task.WaitAsync(deadline)
                 events.Enqueue "last"
                 return value
@@ -933,7 +937,7 @@ module CancellableTaskTailCallTests =
                 let mutable calls = 0
 
                 let callee: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         calls <- calls + 1
                         return 1
                     }
@@ -956,7 +960,7 @@ module CancellableTaskTailCallTests =
                 use cts = new CancellationTokenSource()
 
                 let check: CancellableTask<bool> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         let! ct = CancellableTask.getCancellationToken ()
                         return ct = cts.Token
                     }
@@ -975,7 +979,7 @@ module CancellableTaskTailCallTests =
                         largeStack
                         (fun () ->
                             local.Value <- "outer"
-                            let read = cancellableTask { return local.Value }
+                            let read = tailCallCancellableTask { return local.Value }
 
                             let seen =
                                 resultOf (
@@ -1000,7 +1004,7 @@ module CancellableTaskTailCallTests =
                         largeStack
                         (fun () ->
                             local.Value <- "outer"
-                            let read = cancellableTask { return local.Value }
+                            let read = tailCallCancellableTask { return local.Value }
 
                             let seen =
                                 resultOf (
@@ -1027,7 +1031,7 @@ module CancellableTaskTailCallTests =
                             local.Value <- "outer"
 
                             let read: CancellableTask<string * bool> =
-                                cancellableTask {
+                                tailCallCancellableTask {
                                     return local.Value, ExecutionContext.IsFlowSuppressed()
                                 }
 
@@ -1056,7 +1060,9 @@ module CancellableTaskTailCallTests =
                             let context = QueueContext()
 
                             let read: CancellableTask<obj> =
-                                cancellableTask { return box SynchronizationContext.Current }
+                                tailCallCancellableTask {
+                                    return box SynchronizationContext.Current
+                                }
 
                             let change () =
                                 SynchronizationContext.SetSynchronizationContext context
@@ -1077,7 +1083,7 @@ module CancellableTaskTailCallTests =
                     (offThread: int)
                     (n: int)
                     : CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         let startedOnPump = Thread.CurrentThread.ManagedThreadId = pumpThread
                         do! Task.Yield()
                         let resumedOnPump = Thread.CurrentThread.ManagedThreadId = pumpThread
@@ -1122,7 +1128,7 @@ module CancellableTaskTailCallTests =
                     TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
 
                 let last: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         let! x = gate.Task.ConfigureAwait(false)
                         return! plusOne x
                     }
@@ -1145,13 +1151,13 @@ module CancellableTaskTailCallTests =
                 let mutable entered = -1
 
                 let callee: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         entered <- Thread.CurrentThread.ManagedThreadId
                         return 42
                     }
 
                 let leave: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         let! _ = gate.Task.ConfigureAwait(false)
                         resumed <- Thread.CurrentThread.ManagedThreadId
                         return! callee
@@ -1191,7 +1197,7 @@ module CancellableTaskTailCallTests =
                 let held = ref None
 
                 let callee: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         entered.Value <- Thread.CurrentThread.ManagedThreadId
                         return 42
                     }
@@ -1227,7 +1233,7 @@ module CancellableTaskTailCallTests =
                                 )
 
                             let step: CancellableTask<int> =
-                                cancellableTask {
+                                tailCallCancellableTask {
                                     marker.Value <- 1
                                     let! _ = gate.Task.ConfigureAwait(false)
                                     resumed.Value <- Thread.CurrentThread.ManagedThreadId
@@ -1267,13 +1273,13 @@ module CancellableTaskTailCallTests =
                 let entered = ref TaskScheduler.Default
 
                 let callee: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         entered.Value <- TaskScheduler.Current
                         return 42
                     }
 
                 let step: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         let! _ = gate.Task
                         resumed.Value <- TaskScheduler.Current
                         return! callee
@@ -1348,16 +1354,17 @@ module CancellableTaskTailCallTests =
                                             )
                                 )
 
-                            let leaf: CancellableTask<int> = cancellableTask { return! last.Task }
+                            let leaf: CancellableTask<int> =
+                                tailCallCancellableTask { return! last.Task }
 
                             let secondStep: CancellableTask<int> =
-                                cancellableTask {
+                                tailCallCancellableTask {
                                     let! _ = second.Task.ConfigureAwait(false)
                                     return! leaf
                                 }
 
                             let firstStep: CancellableTask<int> =
-                                cancellableTask {
+                                tailCallCancellableTask {
                                     marker.Value <- 1
                                     let! _ = first.Task.ConfigureAwait(false)
                                     return! secondStep
@@ -1403,7 +1410,7 @@ module CancellableTaskTailCallTests =
                     let resumedThread = ref -2
 
                     let callee: CancellableTask<int> =
-                        cancellableTask {
+                        tailCallCancellableTask {
                             entered.Value <- Some TaskScheduler.Current
                             return 42
                         }
@@ -1437,7 +1444,7 @@ module CancellableTaskTailCallTests =
                             )
 
                         let step: CancellableTask<int> =
-                            cancellableTask {
+                            tailCallCancellableTask {
                                 marker.Value <- 1
                                 let! _ = gate.Task.ConfigureAwait(false)
                                 resumed.Value <- Some TaskScheduler.Current
@@ -1451,7 +1458,7 @@ module CancellableTaskTailCallTests =
                                              + 20)
                                             -1
                                             ignore
-                                            (cancellableTask { return 1 })
+                                            (tailCallCancellableTask { return 1 })
 
                                     ()
 
@@ -1505,7 +1512,7 @@ module CancellableTaskTailCallTests =
                     let entered = ref false
 
                     let callee: CancellableTask<int> =
-                        cancellableTask {
+                        tailCallCancellableTask {
                             entered.Value <- true
                             return 42
                         }
@@ -1574,10 +1581,10 @@ module CancellableTaskTailCallTests =
                 let error = InvalidOperationException "save failed"
 
                 let last: CancellableTask<int> =
-                    cancellableTask { return! gate.Task.WaitAsync(deadline) }
+                    tailCallCancellableTask { return! gate.Task.WaitAsync(deadline) }
 
                 let work: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         try
                             return! chain n -1 ignore last
                         with e when Object.ReferenceEquals(e, error) ->
@@ -1595,7 +1602,7 @@ module CancellableTaskTailCallTests =
                 let n = depth ()
 
                 let work: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         try
                             return failwith "first"
                         with _ ->
@@ -1612,7 +1619,7 @@ module CancellableTaskTailCallTests =
                 let gate, last = gatedLast events
 
                 let work: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         try
                             return! chain n -1 ignore last
                         finally
@@ -1637,7 +1644,7 @@ module CancellableTaskTailCallTests =
                 let gate, last = gatedLast events
 
                 let work: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         use _ =
                             { new IDisposable with
                                 member _.Dispose() = events.Enqueue "dispose"
@@ -1667,7 +1674,7 @@ module CancellableTaskTailCallTests =
                 let gate, last = gatedLast events
 
                 let work: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         use _ =
                             { new IAsyncDisposable with
                                 member _.DisposeAsync() =
@@ -1720,7 +1727,7 @@ module CancellableTaskTailCallTests =
                             let gate = TaskCompletionSource<int>()
 
                             let work: CancellableTask<int> =
-                                cancellableTask {
+                                tailCallCancellableTask {
                                     let! x = gate.Task.ConfigureAwait(false)
                                     return! plusOne x
                                 }
@@ -1741,16 +1748,20 @@ module CancellableTaskTailCallTests =
             testCase "A tail return! of a plain function and of a Task returns their results"
             <| fun () ->
                 let ofFunction: CancellableTask<int> =
-                    cancellableTask { return! fun (_: CancellationToken) -> Task.FromResult 1 }
+                    tailCallCancellableTask {
+                        return! fun (_: CancellationToken) -> Task.FromResult 1
+                    }
 
-                let ofTask: CancellableTask<int> = cancellableTask { return! Task.FromResult 2 }
+                let ofTask: CancellableTask<int> =
+                    tailCallCancellableTask { return! Task.FromResult 2 }
+
                 Expect.equal (resultOf (ofFunction CancellationToken.None)) 1 "Plain function"
                 Expect.equal (resultOf (ofTask CancellationToken.None)) 2 "Task"
 
             testCase "let! and and! of cancellable tasks still combine"
             <| fun () ->
                 let work: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         let! a = plusOne 1
                         and! b = plusOne 2
                         return a + b
@@ -1777,7 +1788,9 @@ module CancellableTaskTailCallTests =
                     onThread
                         largeStack
                         (fun () ->
-                            let inner = chain depth -1 ignore (cancellableTask { return 222 })
+                            let inner =
+                                chain depth -1 ignore (tailCallCancellableTask { return 222 })
+
                             let mutable nested = None
 
                             let marker =
@@ -1799,9 +1812,9 @@ module CancellableTaskTailCallTests =
                                 )
 
                             let mark: CancellableTask<int> =
-                                cancellableTask {
+                                tailCallCancellableTask {
                                     marker.Value <- 1
-                                    return! cancellableTask { return 111 }
+                                    return! tailCallCancellableTask { return 111 }
                                 }
 
                             let outer =
@@ -1827,7 +1840,7 @@ module CancellableTaskTailCallTests =
                     TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
 
                 let last: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         let! token = CancellableTask.getCancellationToken ()
                         let gate = if token = one.Token then first else second
                         let! value = gate.Task
@@ -1859,7 +1872,7 @@ module CancellableTaskTailCallTests =
         WeakReference(adapter)
 
     type private CustomRunBuilder() =
-        inherit RuntimeCancellableTaskBuilder()
+        inherit RuntimeTailCallCancellableTaskBuilder()
 
         member inline _.Run
             ([<InlineIfLambda>] code: CancellationToken -> 'T)
@@ -1872,7 +1885,7 @@ module CancellableTaskTailCallTests =
             <| fun () ->
                 let derived = CustomRunBuilder()
                 let gate = TaskCompletionSource<int>()
-                let leaf = cancellableTask { return! gate.Task.WaitAsync(deadline) }
+                let leaf = tailCallCancellableTask { return! gate.Task.WaitAsync(deadline) }
                 let work = derived { return! leaf }
                 let pending = work CancellationToken.None
                 Expect.isFalse pending.IsCompleted "The custom Run waits for the leaf"
@@ -1922,7 +1935,7 @@ module CancellableTaskTailCallTests =
             testCase "A callable whose body is not from Run is awaited and does not take a handoff"
             <| fun () ->
                 let depth = beyondLimit ()
-                let leaf = cancellableTask { return 111 }
+                let leaf = tailCallCancellableTask { return 111 }
                 let adapter = RuntimeTailCallable<int>()
 
                 adapter.Body <-
@@ -2007,6 +2020,46 @@ module CancellableTaskTailCallTests =
                     Expect.equal step 0L $"Depth {depth}: Step"
                     Expect.isNull calling $"Depth {depth}: Calling"
 
+            testCase "A null task from an adapter after resumption faults the chain"
+            <| fun () ->
+                for depth in
+                    [
+                        0
+                        beyondLimit ()
+                    ] do
+                    let gate =
+                        TaskCompletionSource<int>(
+                            TaskCreationOptions.RunContinuationsAsynchronously
+                        )
+
+                    let adapter = RuntimeTailCallable<int>()
+                    adapter.Body <- fun _ -> Unchecked.defaultof<Task<int>>
+                    let asFunction: CancellableTask<int> = unbox (box adapter)
+
+                    Expect.throwsT<InvalidOperationException>
+                        (fun () ->
+                            asFunction CancellationToken.None
+                            |> ignore
+                        )
+                        "A direct call must reject a null task before it returns."
+
+                    let step =
+                        tailCallCancellableTask {
+                            let! _ = gate.Task.ConfigureAwait(false)
+                            return! asFunction
+                        }
+
+                    let work = chain depth -1 ignore step CancellationToken.None
+                    Expect.isFalse work.IsCompleted "The step waits for the gate."
+                    gate.SetResult 1
+                    let error = exceptionOf (work.WaitAsync(TimeSpan.FromSeconds 10.))
+
+                    Expect.isTrue
+                        (error :? InvalidOperationException)
+                        $"Depth {depth}: the adapter fault was {error}."
+
+                    Expect.isTrue work.IsFaulted "The chain must publish the fault."
+
             testCase
                 "The thread that resumes a driven step and runs the rest of the chain keeps no state"
             <| fun () ->
@@ -2020,7 +2073,7 @@ module CancellableTaskTailCallTests =
                 let marker = AsyncLocal<obj>()
 
                 let step: CancellableTask<int> =
-                    cancellableTask {
+                    tailCallCancellableTask {
                         let! _ = gate.Task.ConfigureAwait(false)
                         resumed.Value <- Thread.CurrentThread.ManagedThreadId
                         marker.Value <- obj ()
@@ -2067,19 +2120,21 @@ module CancellableTaskTailCallTests =
                     onThread
                         largeStack
                         (fun () ->
-                            let leaf = cancellableTask { return 111 }
+                            let leaf = tailCallCancellableTask { return 111 }
 
                             let orphan (token: CancellationToken) : Task<int> =
                                 __runtimeAsyncReturn (
-                                    cancellableTask.ReturnFromFinal
-                                        (cancellableTask.Source leaf)
+                                    tailCallCancellableTask.ReturnFromFinal
+                                        (tailCallCancellableTask.Source leaf)
                                         token
                                 )
 
                             resultOf (orphan CancellationToken.None)
                             |> ignore
 
-                            resultOf ((cancellableTask { return 37 }) CancellationToken.None)
+                            resultOf (
+                                (tailCallCancellableTask { return 37 }) CancellationToken.None
+                            )
                         )
 
                 Expect.equal unrelated 37 "The result of the unrelated body"
@@ -2089,7 +2144,7 @@ module CancellableTaskTailCallTests =
     let private runChainWithOwnSource (depth: int) =
         let source = new CancellationTokenSource()
 
-        resultOf (chain depth -1 ignore (cancellableTask { return 1 }) source.Token)
+        resultOf (chain depth -1 ignore (tailCallCancellableTask { return 1 }) source.Token)
         |> ignore
 
         WeakReference(source)
@@ -2112,12 +2167,12 @@ module CancellableTaskTailCallTests =
 
                 let rec dynamic (bottom: unit -> int) (n: int) : CancellableTask<int> =
                     if n = 0 then
-                        cancellableTask { return bottom () }
+                        tailCallCancellableTask { return bottom () }
                     else
-                        CancellableTaskBuilder.RunDynamic(
-                            cancellableTask.Delay(fun () ->
-                                cancellableTask.ReturnFromFinal(
-                                    cancellableTask.Source(dynamic bottom (n - 1))
+                        TailCallCancellableTaskBuilder.RunDynamic(
+                            tailCallCancellableTask.Delay(fun () ->
+                                tailCallCancellableTask.ReturnFromFinal(
+                                    tailCallCancellableTask.Source(dynamic bottom (n - 1))
                                 )
                             )
                         )
@@ -2159,6 +2214,29 @@ module CancellableTaskTailCallTests =
     [<Tests>]
     let tailCallTests =
         testList "IcedTasks.CancellableTask tail calls" [
+            testCase "Only the opt-in builder creates a tail-call step"
+            <| fun () ->
+                let plain = cancellableTask { return 42 }
+                let recursive = tailCallCancellableTask { return! plain }
+                let outer = cancellableTask { return! recursive }
+#if TEST_RUNTIME_ASYNC
+                let isStep (work: CancellableTask<int>) = box work :? RuntimeTailCallable<int>
+#else
+                let isStep (work: CancellableTask<int>) =
+                    box work :? TailCallableCancellableTask<int>
+#endif
+                Expect.isFalse (isStep plain) "The ordinary builder uses the original function."
+                Expect.isTrue (isStep recursive) "The opt-in builder creates a tail-call step."
+
+                Expect.isFalse
+                    (isStep outer)
+                    "An ordinary caller does not enter the tail-call chain."
+
+                Expect.equal
+                    (resultOf (outer CancellationToken.None))
+                    42
+                    "Both builders pass on the result."
+
             stackTests
             exceptionTests
             flowTests

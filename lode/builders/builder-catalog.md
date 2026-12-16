@@ -10,11 +10,13 @@ Each builder keyword is a value in an AutoOpen module. Paths are under `src/Iced
 | `valueTaskUnit` | `vTaskUnit` | `ValueTaskUnitBuilder` (`ValueTaskUnit.fs`) | `ValueTask` | `TaskBuilderBase` | hot |
 | `poolingValueTask` | `pvTask` | `PoolingValueTaskBuilder` (`PoolingValueTask.fs`) | `ValueTask<'T>` | `TaskBuilderBase` | hot |
 | `coldTask`, `backgroundColdTask` | - | `ColdTaskBuilder`, `BackgroundColdTaskBuilder` (`ColdTask.fs`) | `ColdTask<'T>` | `ColdTaskBuilderBase` | cold |
+| `tailCallCancellableTask` | - | `TailCallCancellableTaskBuilder` (`CancellableTask.fs`) | `CancellableTask<'T>` | `CancellableTaskBuilderBase` | cold, `net10.0` and later |
 | `cancellableTask`, `backgroundCancellableTask` | - | `CancellableTaskBuilder`, `BackgroundCancellableTaskBuilder` (`CancellableTask.fs`) | `CancellableTask<'T>` | `CancellableTaskBuilderBase` | cold |
 | `cancellableValueTask` | - | `CancellableValueTaskBuilder` (`CancellableValueTask.fs`) | `CancellableValueTask<'T>` | `CancellableTaskBuilderBase` | cold |
 | `cancellablePoolingValueTask` | `cancelablePVTask` | `CancellablePoolingValueTaskBuilder` (`CancellablePoolingValueTask.fs`) | `CancellableValueTask<'T>` | `CancellableTaskBuilderBase` | cold |
 | `task`, `backgroundTask`, `valueTask` in `IcedTasks.Polyfill.RuntimeTask` | - | `RuntimeTaskBuilder`, `RuntimeBackgroundTaskBuilder`, `RuntimeValueTaskBuilder` (`RuntimeTask.fs`) | `Task<'T>`, `ValueTask<'T>` | `RuntimeTaskBuilderBase` | hot, `net11.0` only |
 | `coldTask`, `backgroundColdTask` in `IcedTasks.Polyfill.RuntimeTask` | - | `RuntimeColdTaskBuilder`, `RuntimeBackgroundColdTaskBuilder` (`RuntimeTask.fs`) | `unit -> Task<'T>` | `RuntimeTaskBuilderBase` | cold, `net11.0` only |
+| `tailCallCancellableTask` in `IcedTasks.Polyfill.RuntimeTask` | - | `RuntimeTailCallCancellableTaskBuilder` (`RuntimeCancellableTask.fs`) | `CancellableTask<'T>` | `RuntimeCancellableTaskBuilderBase` | cold, `net11.0` only |
 | `cancellableTask`, `backgroundCancellableTask`, `cancellableValueTask` in `IcedTasks.Polyfill.RuntimeTask` | - | `RuntimeCancellableTaskBuilder`, `RuntimeBackgroundCancellableTaskBuilder`, `RuntimeCancellableValueTaskBuilder` (`RuntimeCancellableTask.fs`) | `CancellationToken -> Task<'T>`, `CancellationToken -> ValueTask<'T>` | `RuntimeCancellableTaskBuilderBase` | cold, `net11.0` only |
 | `asyncEx` | `async` in `IcedTasks.Polyfill.Async` | `AsyncExBuilder` (`AsyncEx.fs`) | `Async<'T>` | none | `Async` |
 | `parallelAsync` | - | `ParallelAsyncBuilderUsingStartImmediateAsTask` (`ParallelAsync.fs`) | `Async<'T>` | `ParallelAsyncBuilderBase` | `Async` |
@@ -24,7 +26,7 @@ Each builder keyword is a value in an AutoOpen module. Paths are under `src/Iced
 
 - `task` and `backgroundTask` are in `IcedTasks.Polyfill.Task`. That namespace is not auto-opened. See [namespaces and TFMs](namespaces-and-tfms.md).
 - The runtime-async builders are in `IcedTasks.Polyfill.RuntimeTask`, which is not auto-opened. See [runtime-async task builders](runtime-task.md).
-- The pooling builders and their aliases exist only on `net6.0`, `net9.0`, and `net11.0`.
+- The pooling builders and their aliases require .NET 6 or later.
 - `ColdTask.fs`, `CancellableTask.fs`, `CancellableValueTask.fs`, and `CancellablePoolingValueTask.fs` define the result aliases:
 
 ```fsharp

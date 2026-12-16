@@ -144,7 +144,11 @@ module QualifiedCancellableTaskBuilder =
     open IcedTasks.CancellableTaskBase
 
     let private builder =
+#if NET10_0_OR_GREATER && !TEST_NETSTANDARD2_0 && !TEST_NETSTANDARD2_1
+        IcedTasks.CancellableTasks.CancellableTaskBuilder.tailCallCancellableTask
+#else
         IcedTasks.CancellableTasks.CancellableTaskBuilder.cancellableTask
+#endif
 
     let leaf: CancellationToken -> Task<int> = builder { return 11 }
 

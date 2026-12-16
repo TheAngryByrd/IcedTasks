@@ -37,6 +37,8 @@ The namespace contains the builders only in the `net11.0` build of IcedTasks. In
 
 ## The builders
 
+For deep recursion, use [`tailCallCancellableTask`](Tail-calls-in-cancellableTask.html). Use `cancellableTask` when the computation does not need tail calls.
+
 When you open the namespace, these builders replace the builders with the same names. The result types do not change, so the companion modules, such as `CancellableTask.map`, continue to work.
 
 | Builder | Result | Replaces |
@@ -47,6 +49,7 @@ When you open the namespace, these builders replace the builders with the same n
 | `coldTask` | `unit -> Task<'T>` | IcedTasks `coldTask` |
 | `backgroundColdTask` | `unit -> Task<'T>` | IcedTasks `backgroundColdTask` |
 | `cancellableTask` | `CancellationToken -> Task<'T>` | IcedTasks `cancellableTask` |
+| `tailCallCancellableTask` | `CancellationToken -> Task<'T>` | IcedTasks `tailCallCancellableTask` |
 | `backgroundCancellableTask` | `CancellationToken -> Task<'T>` | IcedTasks `backgroundCancellableTask` |
 | `cancellableValueTask` | `CancellationToken -> ValueTask<'T>` | IcedTasks `cancellableValueTask` |
 
