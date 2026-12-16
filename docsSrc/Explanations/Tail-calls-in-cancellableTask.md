@@ -34,7 +34,7 @@ In the `net10.0` and later builds of IcedTasks, `tailCallCancellableTask` makes 
 
 A tail call occurs only when all of these conditions are true:
 
-- The project loads the `net10.0` or later build of IcedTasks.
+- The project loads the `net10.0` or later build of IcedTasks. The `net9.0` build does not include this builder, even if your project uses F# 10.
 - The project compiles with F# 10 or later (`LangVersion` 10.0 or later). The builder members are inline, so the language version of your project decides. For [runtime async](../How-To-Guides/Use-runtime-async-task-builders.html) on .NET 11, set `<LangVersion>preview</LangVersion>`.
 - The `return!` is in tail position. F# 10 calls the builder method `ReturnFromFinal` for a `return!` in tail position, for example the last expression or a branch of an `if` or a `match`. A `return!` in the body of a `try`, or inside `use`, `for`, or `while`, is not in tail position.
 - Pass the cold `tailCallCancellableTask` function to `return!`, for example `return! countDown (n - 1)`. You can reuse the function. If you supply the token first, as in `return! work ct`, the builder gets a task and awaits it.
@@ -102,6 +102,10 @@ The check depends on how the runtime stores the local variable. If an inline con
 
 When a synchronous step returns to the loop, the runtime restores the previous execution context. This can cause an `AsyncLocal` change callback to run before the callee starts. The callee gets the correct `AsyncLocal` value, but it can see changes that the callback made to other data.
 
+Before the loop restores the execution context, it sets the synchronization context of the step. A callback that runs during this restore sees the flow suppression of the step. If the step suppressed flow, a task that the callback starts with `Task.Run` does not inherit the step's `AsyncLocal` values.
+
+When flow is suppressed, `ExecutionContext.Capture()` returns `null`. For this case, the loop uses the internal .NET method `ExecutionContext.CaptureForRestore`. If the runtime or a trimmed application does not supply this method, a hand-over with suppressed flow fails with `PlatformNotSupportedException`.
+
 If the callee must start before that callback, replace `return! next` with these two lines.
 
 ```fsharp
@@ -116,7 +120,7 @@ This call keeps the caller alive until the callee completes. If you use this pat
 - A builder that inherits `RuntimeTailCallCancellableTaskBuilder` awaits its callee. Its `Run` method can use a different implementation. Use the built-in runtime-async `tailCallCancellableTask` for deep tail recursion.
 - A callee that the builder cannot recognize is awaited as before. Examples are a curried call such as `return! f n ct`, and a callee inside a wrapper such as `CancellableTask.map`. Write `return! f n` to make a tail call.
 - A `Task` or a `ValueTask` does not contain a tail-call step. The builder awaits it.
-- A step that resumes inline inside the code that made it suspend, for example at an awaiter that calls the continuation in `UnsafeOnCompleted`, starts one nested loop. A tail loop of such steps uses more stack at each step, until the stack is low. After that, each step gives its callee back to the loop, and the stack stops growing. Its callee then starts after the code that resumed the step returns.
+- A step that resumes inline inside the code that made it suspend, for example at an awaiter that calls the continuation in `UnsafeOnCompleted`, starts one nested loop. A tail loop of such steps uses more stack at each step, until the stack is low. With little stack space, a step gives its callee back to its active loop. It can do this even when another chain on the same thread resumed the step. Its callee then starts after the code that resumed the step returns. The callee can then see the scheduler of the loop. Do not block that code on the chain result. The loop cannot start the callee until the code returns.
 - The other builders, such as `cancellableTask`, `cancellableValueTask`, `backgroundCancellableTask`, and `coldTask`, do not have tail calls.
 - Only the computation expression should call `ReturnFromFinal`. A direct call can leave a callee on the thread. A new body clears it at entry. A body that resumes on that thread can take the wrong callee.
 - The `[<TailCall>]` attribute (warning FS3569) cannot check these builders. It reports a warning on each `return!` of an inline builder, also on a correct tail call.
@@ -127,4 +131,4 @@ Use a `while` loop when you can express the same work in either form. A tail cal
 
 The state-machine version of `tailCallCancellableTask` stores the current step, the promise for the chain, and the depth in `TailCallMethodBuilder`. The runtime-async version creates a callable and checks the thread state. Both versions pay this cost even if the body has no tail calls.
 
-The ordinary builders use their original state and entry points. The [benchmarks](https://github.com/TheAngryByrd/IcedTasks/tree/cancellabletask-tail-calls/benchmarks/FSharpBenchmarks) compare a `while` loop in `cancellableTask` with recursion in `tailCallCancellableTask`.
+The ordinary builders use their original state and entry points. The [benchmarks](https://github.com/TheAngryByrd/IcedTasks/tree/master/benchmarks/FSharpBenchmarks) compare a `while` loop in `cancellableTask` with recursion in `tailCallCancellableTask`.

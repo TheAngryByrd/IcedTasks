@@ -2,7 +2,7 @@
 
 The builders convert each bound value to an awaiter with a `Source` member. Then a small set of generic `Bind` members handles all types. `docsSrc/Explanations/Why-is-there-different-binds.md` explains the reason: `Task<'T>` has two `GetAwaiter` methods, so the SRTP awaitable overload cannot resolve it, and `Source` avoids one `Bind` and `ReturnFrom` per type.
 
-For a `CancellableTask<'T>` input, the two [tail-call builders](tail-calls.md) keep the original function in a struct. Their `Source` members return `CancellableTaskSource<'T>` or `RuntimeCancellableTaskSource<'T>`. This lets `ReturnFromFinal` identify a step from the same builder before it starts the task.
+For a `CancellableTask<'T>` input, the two [tail-call builders](tail-calls.md) keep the original function in a struct. Their `Source` members return `IcedTasks.CancellableTaskSource<'T>`. This lets `ReturnFromFinal` identify a step from the same builder before it starts the task.
 
 ## SRTP shapes
 

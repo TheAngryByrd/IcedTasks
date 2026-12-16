@@ -80,6 +80,34 @@ type TailCallMethodBuilder<'T> =
     [<DefaultValue>]
     val mutable TailDepth: int
 
+    static member inline internal Complete
+        (builder: byref<TailCallMethodBuilder<'T>>, resumptionPoint: int, result: 'T)
+        =
+        if builder.IsTailCall then
+            if
+                resumptionPoint
+                <> 0
+            then
+                builder.Inner.SetResult(result)
+
+            builder.TailCallPromise.SetResult(result)
+        else
+            builder.Inner.SetResult(result)
+
+    static member inline internal Fail
+        (builder: byref<TailCallMethodBuilder<'T>>, resumptionPoint: int, result: 'T, error: exn)
+        =
+        if builder.IsTailCall then
+            if
+                resumptionPoint
+                <> 0
+            then
+                builder.Inner.SetResult(result)
+
+            builder.TailCallPromise.SetException(error)
+        else
+            builder.Inner.SetException(error)
+
     member this.AwaitUnsafeOnCompleted<'StateMachine when 'StateMachine :> IAsyncStateMachine>
         (awaiter: byref<ICriticalNotifyCompletion>, stateMachine: byref<'StateMachine>)
         =

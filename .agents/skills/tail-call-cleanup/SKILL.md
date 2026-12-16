@@ -42,6 +42,12 @@ Expect 384 distinct states and no errors. In the temporary config replace `"none
 | `early` | `OnlyLast` | The middle step publishes a placeholder. |
 | `premature` | `OnlyLast` | The middle step publishes the correct outcome before the last step finishes. |
 
+## A resumed step under a second chain
+
+For changes to `CancellableTaskTailCall.Call`, repeat the command with `Parent.tla` and `Parent.cfg`. The state-machine loop matches the task of the promise. The two loops have different promises, tokens and flow values. With enough stack space, the resumed step starts its callee. With little stack space, it gives the pending work to the matching parent. The other chain keeps its own work.
+
+Expect six distinct states. Set `Break` to `"parent"`, `"token"` and `"flow"` in turn. Each change must violate `CorrectOwner`. The model covers a single intervening loop. Run the foreign chain probe for the stack check.
+
 ## Scope
 
 The model starts at hand-over. It checks three steps, all eight suspension patterns, and success, failure, and cancellation. A step that fails before hand-over is the last step. The model checks its terminal exit separately from the middle step that hands over. It abstracts a suspension as a pending task and a completed `MoveNext` as the point when the runtime clears saved state. It does not check scheduling, GC, debugger internals, compiler lowering, or the [runtime-async driver](../runtime-tail-calls/SKILL.md).

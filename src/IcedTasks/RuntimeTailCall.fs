@@ -14,13 +14,17 @@ type RuntimeTailCallable<'T>() =
     inherit FSharpFunc<CancellationToken, Task<'T>>()
 
     /// <summary>The runtime-async method of the computation. <c>Run</c> sets it once, after it makes the object.</summary>
-    /// <remarks>To run it as a step of a chain, set <see cref="P:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallState.Current"/>
-    /// with this object as <c>Owner</c> just before the call.</remarks>
+    /// <remarks>Invoke the callable as a function. The callable checks cancellation before it calls <c>Body</c>.
+    /// Only the builder and its driver supply the state for a tail call.</remarks>
     [<DefaultValue(false)>]
     val mutable Body: CancellationToken -> Task<'T>
 
-    member inline internal this.InvokeStep(cancellationToken) =
-        let task = this.Body cancellationToken
+    member internal this.InvokeStep(cancellationToken: CancellationToken) =
+        let task =
+            if cancellationToken.IsCancellationRequested then
+                Task.FromCanceled<'T>(cancellationToken)
+            else
+                this.Body cancellationToken
 
         if isNull (box task) then
             invalidOp "A runtime tail-call step returned a null task."
@@ -29,6 +33,19 @@ type RuntimeTailCallable<'T>() =
 
     /// <summary>Starts the computation with the supplied token.</summary>
     override this.Invoke(cancellationToken) = this.InvokeStep(cancellationToken)
+
+[<Sealed>]
+type internal RuntimeTailCallLoop(driver: obj, parent: RuntimeTailCallLoop | null) =
+    member _.Driver = driver
+    member _.Parent = parent
+    member val Step = 0L with get, set
+    member val Frame = 0n with get, set
+    member val Handback: obj | null = null with get, set
+    member val Flow = Unchecked.defaultof<TailCallFlow> with get, set
+
+    member this.Owns(driver, step) =
+        Object.ReferenceEquals(this.Driver, driver)
+        && this.Step = step
 
 /// <summary>The tail-call state of one thread. It carries a tail call from <c>ReturnFromFinal</c> to <c>Run</c>,
 /// the depth and the driver from a caller to the <c>Body</c> that it calls next,
@@ -39,56 +56,56 @@ type RuntimeTailCallState private () =
     [<ThreadStatic; DefaultValue>]
     static val mutable private current: RuntimeTailCallState | null
 
-    /// <summary>The <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1"/> whose <c>Body</c> the caller calls next.
-    /// Only that body reads <c>Depth</c> and <c>Driver</c>.</summary>
     [<DefaultValue>]
-    val mutable Owner: obj | null
+    val mutable internal Owner: obj | null
 
-    /// <summary>The number of tail calls in a row that the next <c>Body</c> continues.</summary>
     [<DefaultValue>]
-    val mutable Depth: int
+    val mutable internal Depth: int
 
-    /// <summary>The <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallDriver`1"/> of the next <c>Body</c>, or null.</summary>
     [<DefaultValue>]
-    val mutable Driver: obj | null
+    val mutable internal Driver: obj | null
 
-    /// <summary>The number of the next <c>Body</c> in the chain of <c>Driver</c>.</summary>
     [<DefaultValue>]
-    val mutable Step: int64
+    val mutable internal Step: int64
 
-    /// <summary>The <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1"/> that <c>ReturnFromFinal</c> gives to <c>Run</c>, or null.</summary>
     [<DefaultValue>]
-    val mutable Next: obj | null
+    val mutable internal Next: obj | null
 
-    /// <summary>The driver whose loop is in a <c>Body</c> call on this thread, or null.</summary>
     [<DefaultValue>]
-    val mutable Calling: obj | null
-
-    /// <summary>The number of the step that the loop of <c>Calling</c> calls.</summary>
-    [<DefaultValue>]
-    val mutable CallingStep: int64
-
-    /// <summary>The location of the step number that <c>EnterStep</c> records and the loop restores after a nested call.</summary>
-    [<DefaultValue>]
-    val mutable internal CallingFrame: nativeint
+    val mutable internal Active: RuntimeTailCallLoop | null
 
     // A runtime-async continuation restores the step number in a new frame. Never dereference the saved address.
     static member internal Frame(step: byref<int64>) =
         Unsafe.ByteOffset(&Unsafe.NullRef<int64>(), &step)
 
-    /// <summary>Records the location of the step number in the original call to the body.</summary>
-    member this.EnterStep(step: byref<int64>) =
-        step <- this.Step
-        this.CallingFrame <- RuntimeTailCallState.Frame(&step)
+    member private this.ClearEntry() =
+        this.Owner <- null
+        this.Depth <- 0
+        this.Driver <- null
+        this.Step <- 0L
 
-    /// <summary>The <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1"/> that step <c>CallingStep</c>
-    /// gives back to the loop of <c>Calling</c> before the <c>Body</c> call returns, or null.</summary>
-    [<DefaultValue>]
-    val mutable Handback: obj | null
+    /// <summary>Takes the depth and driver for this body and clears the entry before user code runs.</summary>
+    member this.EnterStep(owner: obj, step: byref<int64>) =
+        let owned = Object.ReferenceEquals(this.Owner, owner)
+        let depth = if owned then this.Depth else 0
+        let driver = if owned then this.Driver else null
 
-    /// <summary>The flow state of the step that set <c>Handback</c>, at its tail call.</summary>
-    [<DefaultValue>]
-    val mutable HandbackFlow: TailCallFlow
+        if not (isNull driver) then
+            step <- this.Step
+            (nonNull this.Active).Frame <- RuntimeTailCallState.Frame(&step)
+
+        this.ClearEntry()
+        this.Next <- null
+        struct (depth, driver)
+
+    /// <summary>Gives the tail call to the current body of the builder.</summary>
+    member this.SetNext(callee: RuntimeTailCallable<'T>) = this.Next <- box callee
+
+    /// <summary>Takes the tail call from the current body of the builder.</summary>
+    member this.TakeNext() =
+        let next = this.Next
+        this.Next <- null
+        next
 
     [<MethodImpl(MethodImplOptions.NoInlining)>]
     static member private Create() =
@@ -105,16 +122,16 @@ type RuntimeTailCallState private () =
     /// <summary>Calls the <c>Body</c> of <paramref name="callee"/> as step <paramref name="step"/> of the chain of
     /// <paramref name="driver"/>.</summary>
     [<System.Diagnostics.StackTraceHidden>]
-    static member internal CallStep
+    member internal state.CallStep
         (
             callee: RuntimeTailCallable<'T>,
+            depth: int,
             driver: obj | null,
             step: int64,
             cancellationToken: CancellationToken
         ) : Task<'T> =
-        let state = RuntimeTailCallState.Current
         state.Owner <- box callee
-        state.Depth <- 0
+        state.Depth <- depth
         state.Driver <- driver
         state.Step <- step
 
@@ -122,9 +139,7 @@ type RuntimeTailCallState private () =
             callee.InvokeStep(cancellationToken)
         finally
             // A body that is not from Run does not clear the state at its start.
-            state.Owner <- null
-            state.Driver <- null
-            state.Step <- 0L
+            state.ClearEntry()
 
 /// <summary>Runs the steps of a tail-call chain with bounded stack use.</summary>
 /// <remarks>A synchronous step gives the next step back to the loop.
@@ -154,6 +169,7 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
     member private this.Loop(first: RuntimeTailCallable<'T>) =
         let state = RuntimeTailCallState.Current
         let entry = TailCallFlow.Capture()
+        let loop = RuntimeTailCallLoop(this, state.Active)
         let mutable current = first
         let mutable running = true
 
@@ -163,49 +179,33 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
                 + 1L
 
             Volatile.Write(&started, number)
-            // An AsyncLocal change callback can start another chain, or resume an older step, on this thread inside the Body call.
-            let calling = state.Calling
-            let callingStep = state.CallingStep
-            let callingFrame = state.CallingFrame
-            let handback = state.Handback
-            let handbackFlow = state.HandbackFlow
-            state.Calling <- box this
-            state.CallingStep <- number
-            state.Handback <- null
-            let mutable next = null
-            let mutable flow = Unchecked.defaultof<TailCallFlow>
+            loop.Step <- number
+            state.Active <- loop
 
             let step =
                 try
                     try
-                        RuntimeTailCallState.CallStep(current, box this, number, cancellationToken)
+                        state.CallStep(current, 0, box this, number, cancellationToken)
                     with e ->
                         Task.FromException<'T> e
                 finally
-                    next <- state.Handback
-                    flow <- state.HandbackFlow
-                    state.Calling <- calling
-                    state.CallingStep <- callingStep
-                    state.CallingFrame <- callingFrame
-                    state.Handback <- handback
-                    state.HandbackFlow <- handbackFlow
+                    state.Active <- loop.Parent
 
-            match next with
+            match loop.Handback with
             | null ->
                 running <- false
 
                 if step.IsCompleted then
                     this.Complete(step, number)
                 else
-                    step.ContinueWith(
-                        (fun (completed: Task<'T>) -> this.Complete(completed, number)),
-                        CancellationToken.None,
-                        TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default
-                    )
-                    |> ignore
+                    // An observer that captures the loop context keeps the previous step's AsyncLocal values alive.
+                    step
+                        .ConfigureAwait(false)
+                        .GetAwaiter()
+                        .UnsafeOnCompleted(fun () -> this.Complete(step, number))
             | next ->
-                flow.Apply()
+                loop.Handback <- null
+                loop.Flow.Apply()
                 current <- next :?> RuntimeTailCallable<'T>
 
         entry.Apply()
@@ -217,16 +217,44 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
     member this.HandOver(next: RuntimeTailCallable<'T>, step: byref<int64>) =
         let state = RuntimeTailCallState.Current
 
-        if
-            Object.ReferenceEquals(state.Calling, this)
-            && state.CallingStep = step
-            && (state.CallingFrame = RuntimeTailCallState.Frame(&step)
-                || not (CancellableTaskTailCallDepth.HasStackRoom()))
-        then
-            state.Handback <- box next
-            state.HandbackFlow <- TailCallFlow.Capture()
-        else
-            this.Loop next
+        let mutable target = state.Active
+        let number = step
+
+        match target with
+        | null -> ()
+        | loop when
+            loop.Owns(this, number)
+            && loop.Frame = RuntimeTailCallState.Frame(&step)
+            ->
+            ()
+        | _ when CancellableTaskTailCallDepth.HasStackRoom() -> target <- null
+        | _ ->
+            // A foreign driver can resume the step before its original loop returns.
+            while not (isNull target)
+                  && not ((nonNull target).Owns(this, number)) do
+                target <- (nonNull target).Parent
+
+        match target with
+        | null -> this.Loop next
+        | loop ->
+            loop.Flow <- TailCallFlow.Capture()
+            loop.Handback <- box next
+
+    /// <summary>Binds the callee if the depth and stack permit it. Otherwise, starts a driver.</summary>
+    static member BindOrDrive
+        (state: RuntimeTailCallState, callee: RuntimeTailCallable<'T>, depth, ct)
+        =
+        // A direct await of a non-async helper adds a TransparentAwait frame at each depth on .NET 11.
+        let task =
+            if
+                depth < CancellableTaskTailCallDepth.Bind
+                && CancellableTaskTailCallDepth.HasStackRoom()
+            then
+                state.CallStep(callee, depth + 1, null, 0L, ct)
+            else
+                RuntimeTailCallDriver<'T>.Drive(callee, ct)
+
+        ValueTuple<Task<'T>>(task)
 
     /// <summary>Runs <paramref name="first"/> and each step that it hands over, and returns the result of the last step.</summary>
     static member Drive
@@ -238,14 +266,5 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
         task
 
     member private _.Task = promise.Task
-
-/// <summary>A CancellableTask as a source of the runtime-async <c>tailCallCancellableTask</c>.</summary>
-/// <remarks>The source keeps the CancellableTask object, so that a tail <c>return!</c> can find out if it is a
-/// <see cref="T:IcedTasks.Polyfill.RuntimeTask.RuntimeTailCallable`1"/>.</remarks>
-[<Struct; NoComparison; NoEquality>]
-type RuntimeCancellableTaskSource<'T> = {
-    /// The CancellableTask.
-    CancellableTask: CancellationToken -> Task<'T>
-}
 
 #endif

@@ -373,9 +373,14 @@ let tests =
             "a qualified cancellableTask with only CancellableTaskBase open binds and returns a cancellable task"
         <| fun () ->
             let token = CancellationToken.None
-            Expect.equal (QualifiedCancellableTaskBuilder.returns(token).Result) 11 "return!"
-            Expect.equal (QualifiedCancellableTaskBuilder.binds(token).Result) 12 "let!"
-            Expect.equal (QualifiedCancellableTaskBuilder.merges(token).Result) 22 "let! and!"
+            let deadline = System.TimeSpan.FromSeconds 10.
+
+            let result (task: Task<int>) =
+                task.WaitAsync(deadline).GetAwaiter().GetResult()
+
+            Expect.equal (result (QualifiedCancellableTaskBuilder.returns token)) 11 "return!"
+            Expect.equal (result (QualifiedCancellableTaskBuilder.binds token)) 12 "let!"
+            Expect.equal (result (QualifiedCancellableTaskBuilder.merges token)) 22 "let! and!"
 
         testCase "each 0.11.9 module open brings its builder or its extensions"
         <| fun () ->

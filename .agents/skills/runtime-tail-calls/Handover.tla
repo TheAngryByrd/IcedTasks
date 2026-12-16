@@ -9,14 +9,14 @@ vars == <<site, low, phase, started, handback, observers, completions,
 Outer == [calling |-> "A", number |-> 2, frame |-> 1, pending |-> "none", flow |-> "empty"]
 Inner == [calling |-> "B", number |-> 1, frame |-> 3, pending |-> "nested", flow |-> "inner"]
 EmptyEntry == [owner |-> "none", depth |-> 0, driver |-> "none", step |-> 0, next |-> "none"]
-Resumed == CASE site = "foreign" -> [Inner EXCEPT !.number = 2]
+Resumed == CASE site \in {"foreign", "unrelated"} -> [Inner EXCEPT !.number = 2]
              [] site = "otherThread" -> [Outer EXCEPT !.calling = "none", !.number = 0, !.frame = 0]
              [] site = "older" -> [Outer EXCEPT !.number = 1]
              [] OTHER -> Outer
 LocalFrame == IF site = "original" THEN 1 ELSE 2
 
 Init ==
-    /\ site \in {"original", "inline", "older", "foreign", "otherThread"}
+    /\ site \in {"original", "inline", "older", "foreign", "unrelated", "otherThread"}
     /\ low \in BOOLEAN
     /\ phase = "enter"
     /\ started = 2
@@ -43,16 +43,22 @@ ReturnFromFinal ==
     /\ phase' = "tail"
     /\ UNCHANGED <<site, low, started, handback, observers, completions, saved, driver, step, callee>>
 
+Matches(loop) == (loop.calling = driver \/ Omit = "driver") /\ (loop.number = step \/ Omit = "step")
+LowStack == low /\ Omit # "stack"
+ParentMatch == site = "foreign" /\ LowStack /\ Omit # "parent" /\ Matches(saved)
 HandOver ==
     /\ phase = "tail"
     /\ callee' = entry.next /\ entry' = EmptyEntry
-    /\ handback' = ((tls.calling = driver \/ Omit = "driver")
-                    /\ (tls.number = step \/ Omit = "step")
-                    /\ (tls.frame = LocalFrame \/ Omit = "frame"
-                        \/ (low /\ Omit # "stack")))
-    /\ tls' = IF handback' THEN [tls EXCEPT !.pending = callee', !.flow = "outer"] ELSE tls
-    /\ phase' = "start"
-    /\ UNCHANGED <<site, low, started, observers, completions, saved, driver, step>>
+    /\ handback' = ((Matches(tls) /\ (tls.frame = LocalFrame \/ Omit = "frame" \/ LowStack)) \/ ParentMatch)
+    /\ tls' = IF handback' /\ ~ParentMatch THEN [tls EXCEPT !.pending = callee', !.flow = "outer"] ELSE tls
+    /\ saved' = IF ParentMatch THEN [saved EXCEPT !.pending = callee', !.flow = "outer"] ELSE saved
+    /\ phase' = IF ParentMatch THEN "unwind" ELSE "start"
+    /\ UNCHANGED <<site, low, started, observers, completions, driver, step>>
+
+Unwind ==
+    /\ phase = "unwind"
+    /\ tls' = saved /\ phase' = "start"
+    /\ UNCHANGED <<site, low, started, handback, observers, completions, entry, driver, step, saved, callee>>
 
 Nest ==
     /\ phase = "body" \/ (phase = "start" /\ handback)
@@ -83,14 +89,15 @@ Observe(i) ==
                       THEN Append(completions, i) ELSE completions
     /\ UNCHANGED <<site, low, phase, started, handback, entry, driver, step, tls, saved, callee>>
 
-Next == EnterStep \/ ReturnFromFinal \/ HandOver \/ Nest \/ Restore \/ StartLast
+Next == EnterStep \/ ReturnFromFinal \/ HandOver \/ Unwind \/ Nest \/ Restore \/ StartLast
         \/ (\E i \in observers : Observe(i))
         \/ (phase = "observe" /\ observers = {} /\ UNCHANGED vars)
 CorrectLoop == phase \in {"start", "after", "observe"} =>
-    (handback = (site = "original" \/ (site = "inline" /\ low)))
-Restored == /\ (phase = "body" => tls = Outer)
+    (handback = (site = "original" \/ (site \in {"inline", "foreign"} /\ low)))
+Restored == /\ (phase = "unwind" => tls = Resumed)
+            /\ (phase = "body" => tls = Outer)
             /\ (phase = "start" =>
-                (callee = "last" /\ tls = (IF handback THEN [Resumed EXCEPT !.pending = "last", !.flow = "outer"]
+                (callee = "last" /\ tls = (IF handback THEN [Outer EXCEPT !.pending = "last", !.flow = "outer"]
                                             ELSE Resumed)))
 OnlyLast == completions = <<3>> \/ (completions = <<>> /\ (phase # "observe" \/ 3 \in observers))
 =======================================================================

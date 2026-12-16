@@ -5,4 +5,4 @@
 
 Run the [consumer checks](../SKILL.md) for both features.
 
-For each configuration, expect 71 tests per target in `IcedTasks.Tests` and 74 tests in `IcedTasks.Tests.RuntimeAsync`. The runtime count includes the direct await comparison. If a count changes, check the selected names before you accept the result.
+For each configuration, expect 80 tests per target in `IcedTasks.Tests` and 84 tests in `IcedTasks.Tests.RuntimeAsync`. The runtime count includes the direct await comparison. If a count changes, check the selected names before you accept the result.

@@ -22,6 +22,8 @@ type TailCallableCancellableTask<'T>() =
     /// <summary>Starts this computation with its own task, as the tail call at <paramref name="depth"/> of a chain.</summary>
     abstract InvokeAtDepth: cancellationToken: CancellationToken * depth: int -> Task<'T>
 
+    override this.Invoke(ct) = this.InvokeAtDepth(ct, 0)
+
 /// <summary>Limits for tail calls in <c>tailCallCancellableTask</c>.</summary>
 [<RequireQualifiedAccess>]
 module CancellableTaskTailCallDepth =
@@ -71,54 +73,60 @@ module CancellableTaskTailCallDepth =
     let inline HasStackRoom () =
         RuntimeHelpers.TryEnsureSufficientExecutionStack()
 
-/// <summary>The flow state of a step at its tail call: its execution context, whether its flow is suppressed,
-/// and its synchronization context.</summary>
-/// <remarks>When a step queues its callee, the method builder restores the thread state before the loop starts the callee.
-/// A resumed step with sufficient stack space can start its callee before it returns.</remarks>
+module private SuppressedFlow =
+    // Public Capture returns null under suppression. RestoreFlow exposes values to work queued by AsyncLocal callbacks.
+    [<Diagnostics.CodeAnalysis.DynamicDependency("CaptureForRestore()", typeof<ExecutionContext>)>]
+    let private bind () =
+        let methodInfo =
+            typeof<ExecutionContext>
+                .GetMethod(
+                    "CaptureForRestore",
+                    Reflection.BindingFlags.Static
+                    ||| Reflection.BindingFlags.NonPublic,
+                    Type.EmptyTypes
+                )
+
+        let unavailable () =
+            raise (
+                PlatformNotSupportedException
+                    "This runtime cannot capture a suppressed execution context for a tail call."
+            )
+
+        match methodInfo with
+        | null -> unavailable ()
+        | info ->
+            if Type.op_Equality (info.ReturnType, typeof<ExecutionContext>) then
+                info.CreateDelegate<Func<ExecutionContext>>()
+            else
+                unavailable ()
+
+    let capture = lazy (bind ())
+
+/// <summary>The execution context and synchronization context of a step at its tail call.</summary>
+/// <remarks>The execution context includes the flow suppression of the step.</remarks>
 [<Struct; NoComparison; NoEquality>]
-type TailCallFlow = {
-    /// The execution context of the step, captured with flow enabled.
+type internal TailCallFlow = {
+    /// The execution context of the step.
     Context: ExecutionContext | null
-    /// True when the step suppressed the flow of its execution context.
-    FlowSuppressed: bool
     /// The synchronization context of the step.
     SynchronizationContext: SynchronizationContext | null
 } with
 
     /// <summary>Captures the flow state of the current thread.</summary>
     static member Capture() : TailCallFlow =
-        let suppressed = ExecutionContext.IsFlowSuppressed()
-        // ExecutionContext.Capture returns null while flow is suppressed.
-        if suppressed then
-            ExecutionContext.RestoreFlow()
-
-        let context = ExecutionContext.Capture()
-
-        if suppressed then
-            ExecutionContext.SuppressFlow()
-            |> ignore
+        let context =
+            match ExecutionContext.Capture() with
+            | null -> SuppressedFlow.capture.Value.Invoke()
+            | context -> context
 
         {
             Context = context
-            FlowSuppressed = suppressed
             SynchronizationContext = SynchronizationContext.Current
         }
 
     /// <summary>Makes the captured flow state the state of the current thread.</summary>
     member this.Apply() =
-        match this.Context with
-        | null -> ()
-        | context ->
-            if not (Object.ReferenceEquals(context, ExecutionContext.Capture())) then
-                ExecutionContext.Restore context
-
-        if
-            this.FlowSuppressed
-            && not (ExecutionContext.IsFlowSuppressed())
-        then
-            ExecutionContext.SuppressFlow()
-            |> ignore
-
+        // Restore can call AsyncLocal change handlers synchronously.
         if
             not (
                 Object.ReferenceEquals(SynchronizationContext.Current, this.SynchronizationContext)
@@ -126,13 +134,19 @@ type TailCallFlow = {
         then
             SynchronizationContext.SetSynchronizationContext this.SynchronizationContext
 
-/// <summary>A tail call that waits for the loop of its chain.</summary>
-[<Struct; NoComparison; NoEquality>]
-type internal PendingTailCall = {
-    Callee: obj | null
-    Token: CancellationToken
-    Flow: TailCallFlow
-}
+        match this.Context with
+        | null -> ()
+        | context ->
+            if not (Object.ReferenceEquals(context, ExecutionContext.Capture())) then
+                ExecutionContext.Restore context
+
+[<Sealed>]
+type private TaskLoop<'T>(chain: Task<'T>, parent: TaskLoop<'T> | null) =
+    member _.Chain = chain
+    member _.Parent = parent
+    member val Next: TailCallableCancellableTask<'T> | null = null with get, set
+    member val Token = CancellationToken.None with get, set
+    member val Flow = Unchecked.defaultof<TailCallFlow> with get, set
 
 /// <summary>Runs the tail calls of one chain in a loop on the current thread.</summary>
 /// <remarks>A chain of tail calls that complete synchronously then uses constant stack.</remarks>
@@ -140,14 +154,7 @@ type internal PendingTailCall = {
 type CancellableTaskTailCall<'T> private () =
 
     [<ThreadStatic; DefaultValue>]
-#if NULLABLE
-    static val mutable private driving: Task<'T> | null
-#else
-    static val mutable private driving: Task<'T>
-#endif
-
-    [<ThreadStatic; DefaultValue>]
-    static val mutable private pending: PendingTailCall
+    static val mutable private driving: TaskLoop<'T> | null
 
     /// <summary>Continues the chain that owns <paramref name="promise"/> with <paramref name="callee"/>.</summary>
     /// <remarks>Call this as the last action of a step. If this thread already runs the loop for the chain, and the step
@@ -166,45 +173,48 @@ type CancellableTaskTailCall<'T> private () =
         ) : unit =
         let chain = promise.Task
 
-        // A step that resumes inline inside the loop's call is on the thread of the loop. Its callee must start
-        // before the code that resumed it returns.
+        let active = CancellableTaskTailCall<'T>.driving
+        let mutable target = active
+
         if
-            Object.ReferenceEquals(CancellableTaskTailCall<'T>.driving, chain)
-            && (not resumed
-                || not (CancellableTaskTailCallDepth.HasStackRoom()))
+            resumed
+            && not (isNull active)
         then
-            CancellableTaskTailCall<'T>.pending <- {
-                Callee = box callee
-                Token = ct
-                Flow = TailCallFlow.Capture()
-            }
-        else
-            let previousDriving = CancellableTaskTailCall<'T>.driving
-            // Code that runs between a step's return and the next turn of the loop, such as an AsyncLocal change
-            // callback, can start another chain on this thread.
-            let previousPending = CancellableTaskTailCall<'T>.pending
+            if CancellableTaskTailCallDepth.HasStackRoom() then
+                target <- null
+            else
+                // A foreign chain can resume this step while the original loop is still on the stack.
+                while not (isNull target)
+                      && not (Object.ReferenceEquals((nonNull target).Chain, chain)) do
+                    target <- (nonNull target).Parent
+
+        match target with
+        | loop when
+            not (isNull loop)
+            && Object.ReferenceEquals((nonNull loop).Chain, chain)
+            ->
+            let loop = nonNull loop
+            loop.Flow <- TailCallFlow.Capture()
+            loop.Token <- ct
+            loop.Next <- callee
+        | _ ->
             let entry = TailCallFlow.Capture()
-            CancellableTaskTailCall<'T>.driving <- chain
-            CancellableTaskTailCall<'T>.pending <- Unchecked.defaultof<PendingTailCall>
+            let loop = TaskLoop(chain, active)
+            CancellableTaskTailCall<'T>.driving <- loop
 
             try
                 callee.StartTailCall(ct, promise)
                 let mutable running = true
 
                 while running do
-                    let step = CancellableTaskTailCall<'T>.pending
-
-                    match step.Callee with
+                    match loop.Next with
                     | null -> running <- false
                     | next ->
-                        CancellableTaskTailCall<'T>.pending <- Unchecked.defaultof<PendingTailCall>
-                        step.Flow.Apply()
-
-                        (next :?> TailCallableCancellableTask<'T>)
-                            .StartTailCall(step.Token, promise)
+                        loop.Next <- null
+                        loop.Flow.Apply()
+                        next.StartTailCall(loop.Token, promise)
             finally
-                CancellableTaskTailCall<'T>.driving <- previousDriving
-                CancellableTaskTailCall<'T>.pending <- previousPending
+                CancellableTaskTailCall<'T>.driving <- active
                 entry.Apply()
 
 /// <summary>A CancellableTask as a source of <c>tailCallCancellableTask</c>.</summary>

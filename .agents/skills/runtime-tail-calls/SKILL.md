@@ -24,20 +24,20 @@ try {
 }
 ```
 
-Read the TLC trace for each failure. If available, use `/statechart` to inspect the transitions. Expect 96 distinct states and no errors for the original model. In the temporary config, replace `"none"` with each value in turn and run TLC again.
+Read the TLC trace for each failure. If available, use `/statechart` to inspect the transitions. Expect 114 distinct states and no errors for the original model. In the temporary config, replace `"none"` with each value in turn and run TLC again.
 
 | Value | Expected violation |
 | --- | --- |
-| `driver`, `step`, `frame`, `stack` | `CorrectLoop` |
+| `driver`, `step`, `frame`, `stack`, `parent` | `CorrectLoop` |
 | `restore`, `pending`, `flow` | `Restored` |
 | `latest` | `OnlyLast` |
 
 ## Scope
 
-- Model one tail call from step 2 to step 3. The thread can hold the original frame, an inline continuation, step 1, another chain, or no active loop. Check each with and without stack space.
+- Model one tail call from step 2 to step 3. The thread can hold the original frame, an inline continuation, step 1, another chain with or without the original loop below it, or no active loop. Check each with and without stack space.
 - `EnterStep` starts with a matching owner and a driver at depth zero. The body consumes the entry fields. `ReturnFromFinal` sets the next callee on the thread where the body ends.
-- `HandOver` checks the current driver, step, and location of the local. The original loop accepts a handback from an uninterrupted call. It also accepts one from an inline continuation when the stack is low.
-- `Nest` and `Restore` check one nested loop before the tail call or after a handback. The loop must restore the outer driver, step, frame, pending callee, and flow. The model uses labels for frames and flow values.
+- `HandOver` checks the current driver, step, and location of the local. The original loop accepts a handback from an uninterrupted call. It also accepts one from an inline continuation when the stack is low. In the foreign chain case, `Unwind` checks the saved parent. The foreign chain must keep its own callee and flow state.
+- `Nest` and `Restore` check one nested loop before the tail call or after a handback. The active link must lead back to the original driver, step, frame, pending callee and flow. The model uses labels for frames and flow values.
 - `StartLast` represents the publication of the last step number. A previous observer can see the placeholder result only after the handover starts the next step. `Observe` checks both observer orders. Only the last step can complete the promise. The model assumes each step supplies a task. `InvokeStep` throws if an adapter returns a null task. Both the bound path in `Run` and the driver call `InvokeStep` and fault the caller on this exception. Check the test `A null task from an adapter after resumption faults the chain` for both paths and direct invocation.
 - This model assumes distinct live frames on inline reentry. It does not prove JIT behavior, stack size, context transfer, or task scheduling. Run the [consumer checks](../verify/SKILL.md) too.
 - Replay a failed transition with the matching test before changing the code. For example, removing the frame comparison must break the inline order test above the depth limit. If code and model disagree, check which one violates the contract. Update both the model and its break cases for an intentional change.

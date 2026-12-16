@@ -23,7 +23,7 @@ foreach ($project in 'IcedTasks.Tests.RuntimeAsync','IcedTasks.Tests') {
     $targets = if ($project -eq 'IcedTasks.Tests') { 'net10.0','net11.0' } else { 'net11.0' }
     foreach ($target in $targets) {
         foreach ($config in 'Debug','Release') {
-            dotnet test "tests/$project" -f $target -c $config -maxcpucount:2 --filter "FullyQualifiedName~tail|FullyQualifiedName~direct await" --logger "trx;LogFileName=$project-$target-$config.trx" --results-directory $results
+            dotnet test "tests/$project" -f $target -c $config -maxcpucount:2 --filter "FullyQualifiedName~tail|FullyQualifiedName~direct await|FullyQualifiedName~a qualified cancellableTask" --logger "trx;LogFileName=$project-$target-$config.trx" --results-directory $results
             if ($LASTEXITCODE) { throw "Failed $project $target $config" }
         }
     }

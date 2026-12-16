@@ -179,6 +179,19 @@ module CancellableTaskTailCallTests =
                 return! inlineResumeLoop (n - 1)
         }
 
+    [<Struct; NoEquality; NoComparison>]
+    type ForeignResumeAwaiter(register: Action -> unit) =
+        member _.IsCompleted = false
+        member _.GetResult() = 1
+
+        interface ICriticalNotifyCompletion with
+            member _.OnCompleted(continuation) = register continuation
+            member _.UnsafeOnCompleted(continuation) = register continuation
+
+    [<Struct; NoEquality; NoComparison>]
+    type ForeignResume(register: Action -> unit) =
+        member _.GetAwaiter() = ForeignResumeAwaiter(register)
+
     let rec private isEven (n: int) : CancellableTask<bool> =
         tailCallCancellableTask { if n = 0 then return true else return! isOdd (n - 1) }
 
@@ -296,6 +309,184 @@ module CancellableTaskTailCallTests =
 
                 return! chainWithYield (n - 1) changeAt change last
         }
+
+    let private checkForeignResume () =
+        Expect.equal CancellableTaskTailCallDepth.Bind 0 "Both chains hand over immediately."
+        use timeout = new CancellationTokenSource(deadline)
+        let depth = 5000
+        let foreign = ResizeArray<Task<int>>()
+        let mutable active = 0
+        let mutable resumed = 0
+        let mutable lowStack = false
+
+        let register (continuation: Action) =
+            let last: CancellableTask<int> =
+                tailCallCancellableTask {
+                    active <- active + 1
+                    continuation.Invoke()
+                    active <- active - 1
+                    return 123
+                }
+
+            foreign.Add(chain 0 -1 ignore last timeout.Token)
+
+        let rec loop n : CancellableTask<int> =
+            tailCallCancellableTask {
+                if n = 0 then
+                    return 456
+                else
+                    let! one = ForeignResume(register)
+
+                    if active > 0 then
+                        resumed <-
+                            resumed
+                            + 1
+
+                        if not (CancellableTaskTailCallDepth.HasStackRoom()) then
+                            lowStack <- true
+
+                    return! loop (n - one)
+            }
+
+        let result = resultOf (chain 0 -1 ignore (loop depth) timeout.Token)
+        Expect.equal resumed depth "Every continuation runs in a different active chain."
+        Expect.isTrue lowStack "A continuation resumes in the foreign chain with little stack."
+        Expect.equal result 456 "The original chain returns its own result."
+        Expect.equal foreign.Count depth "Each await starts one foreign chain."
+
+        for work in foreign do
+            Expect.equal (resultOf work) 123 "The foreign chain returns its own result."
+
+    let private checkStackGuard () =
+        Expect.equal
+            CancellableTaskTailCallDepth.Bind
+            Int32.MaxValue
+            "Only the stack guard applies."
+
+        let mutable firstLow = -1
+        let mutable before = 0
+
+        let rec loop n : CancellableTask<int> =
+            tailCallCancellableTask {
+                if
+                    firstLow < 0
+                    && not (CancellableTaskTailCallDepth.HasStackRoom())
+                then
+                    firstLow <- n
+
+                if
+                    firstLow
+                    >= 0
+                    && n = firstLow
+                           + 3
+                then
+                    before <- StackTrace().FrameCount
+
+                if
+                    firstLow
+                    >= 0
+                    && n = firstLow
+                           + 11
+                then
+                    return StackTrace().FrameCount
+                elif n = 100_000 then
+                    return -1
+                else
+                    return! loop (n + 1)
+            }
+
+        let work = loop 0
+#if TEST_RUNTIME_ASYNC
+        Expect.isTrue (box work :? RuntimeTailCallable<int>) "Exercise the runtime driver."
+#else
+        Expect.isTrue (box work :? TailCallableCancellableTask<int>) "Exercise the state machine."
+#endif
+        let after = resultOf (work CancellationToken.None)
+        Expect.isGreaterThan firstLow 0 "The chain reaches the stack guard after binding."
+        Expect.isGreaterThan before 0 "The first sample follows the hand-over."
+        Expect.isGreaterThan after 0 "The final step returns its frame count."
+
+        Expect.isLessThan
+            (after
+             - before)
+            8
+            $"Frames after eight more calls: {before} to {after}."
+
+    let private checkCallbackFlow suppressed =
+        Expect.equal CancellableTaskTailCallDepth.Bind 0 "The step hands over immediately."
+        use timeout = new CancellationTokenSource(deadline)
+        let thread = Environment.CurrentManagedThreadId
+        let context = QueueContext()
+        let previous = SynchronizationContext.Current
+        let mutable observed = None
+        let mutable readMarker = Func<int>(fun () -> -1)
+
+        let snapshot () =
+            Object.ReferenceEquals(SynchronizationContext.Current, context),
+            ExecutionContext.IsFlowSuppressed()
+
+        let marker =
+            AsyncLocal<int>(fun change ->
+                if
+                    change.ThreadContextChanged
+                    && change.PreviousValue = 0
+                    && change.CurrentValue = 7
+                    && Environment.CurrentManagedThreadId = thread
+                    && observed.IsNone
+                then
+                    let state = snapshot ()
+
+                    let queued =
+                        try
+                            Task.Run<int>(readMarker, timeout.Token)
+                        with e ->
+                            Task.FromException<int>(e)
+
+                    observed <- Some(state, queued)
+            )
+
+        readMarker <- Func<int>(fun () -> marker.Value)
+
+        let last =
+            tailCallCancellableTask { return observed.IsSome, snapshot (), marker.Value }
+
+        let step =
+            tailCallCancellableTask {
+                SynchronizationContext.SetSynchronizationContext context
+
+                if suppressed then
+                    ExecutionContext.SuppressFlow()
+                    |> ignore
+
+                marker.Value <- 7
+                return! last
+            }
+
+        try
+            let ran, callee, value = resultOf (chain 0 -1 ignore step timeout.Token)
+
+            match observed with
+            | None -> failtest "No context change from 0 to 7 on the hand-over thread."
+            | Some(callback, queued) ->
+                let flowed = resultOf queued
+                Expect.isTrue ran "The callback runs before the callee."
+                Expect.equal callback (true, suppressed) "Context and suppression in the callback"
+                Expect.equal callee (true, suppressed) "Context and suppression in the callee"
+                Expect.equal value 7 "The callee sees the step's marker."
+                Expect.equal flowed (if suppressed then 0 else 7) "Flow to work from the callback"
+
+            Expect.equal marker.Value 0 "The caller keeps its marker."
+            Expect.isFalse (ExecutionContext.IsFlowSuppressed()) "The caller keeps flow enabled."
+
+            Expect.isTrue
+                (Object.ReferenceEquals(SynchronizationContext.Current, previous))
+                "The caller keeps its synchronization context."
+        finally
+            timeout.Cancel()
+            SynchronizationContext.SetSynchronizationContext previous
+
+            if ExecutionContext.IsFlowSuppressed() then
+                ExecutionContext.RestoreFlow()
 
     let private checkCallbackOrder depth =
         let observe tail =
@@ -470,6 +661,15 @@ module CancellableTaskTailCallTests =
 
             gate.SetResult 0
             Expect.isGreaterThan frames 0 "The loop returns the frame count of its last step."
+        | "suppressed" -> onThread smallStack (fun () -> checkCallbackFlow true)
+        | "flowing" -> onThread smallStack (fun () -> checkCallbackFlow false)
+        | "foreign" -> onThread smallStack checkForeignResume
+        | "guard" -> onThread smallStack checkStackGuard
+        | "mutual" ->
+            let even =
+                onThread smallStack (fun () -> resultOf (isEven 1_000_001 CancellationToken.None))
+
+            Expect.isFalse even "1,000,001 is odd"
         | "inline" ->
             let result =
                 onThread
@@ -605,6 +805,12 @@ module CancellableTaskTailCallTests =
 
                 checkProbe "inline" CancellableTaskTailCallDepth.Bind
 
+            testCase "Inline resumption under another driver completes on a 1 MB stack"
+            <| fun () -> checkProbe "foreign" 0
+
+            testCase "The stack guard alone bounds tail calls on a 1 MB stack"
+            <| fun () -> checkProbe "guard" Int32.MaxValue
+
             testCase "Tail calls below the depth limit keep a frame for each level"
             <| fun () ->
                 requireLimitBetween 20 100_000
@@ -635,14 +841,7 @@ module CancellableTaskTailCallTests =
             testCase "A mutual tail recursion of 1,000,001 levels completes on a 1 MB stack"
             <| fun () ->
                 requireLimitBetween 0 1000
-                requireBoundedStack staticFrames
-
-                let even =
-                    onThread
-                        smallStack
-                        (fun () -> resultOf (isEven 1_000_001 CancellationToken.None))
-
-                Expect.isFalse even "1,000,001 is odd"
+                checkProbe "mutual" CancellableTaskTailCallDepth.Bind
 
             testCaseAsync
                 "An asynchronous tail loop of 10,000 levels returns the result of the last step"
@@ -1711,6 +1910,56 @@ module CancellableTaskTailCallTests =
                     "The order of the events"
         ]
 
+    let private checkMerge
+        expectedStarts
+        (combine:
+            Task<int> -> CancellableTask<int> -> CancellableTask<int> -> CancellableTask<int * int>)
+        =
+        use timeout = new CancellationTokenSource(deadline)
+
+        let gate =
+            TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        let starts = ResizeArray<string * CancellationToken>()
+
+        let left ct =
+            starts.Add(("left", ct))
+            gate.Task
+
+        let right ct =
+            starts.Add(("right", ct))
+            Task.FromResult 29
+
+        let work = combine gate.Task left right
+
+        let expected =
+            expectedStarts
+            |> List.map (fun name -> name, timeout.Token)
+
+        try
+            Expect.equal starts.Count 0 "Cold operands wait for the computation to start."
+            let pending = work timeout.Token
+            let early = List.ofSeq starts
+            let completed = pending.IsCompleted
+            gate.SetResult 13
+            let result = resultOf pending
+            Expect.isFalse completed "The computation waits for the left operand."
+
+            Expect.equal
+                early
+                expected
+                "Cold operands start with the token before the left finishes."
+
+            Expect.equal (List.ofSeq starts) expected "Each cold operand starts once."
+            Expect.equal result (13, 29) "The two results stay in operand order."
+        finally
+            timeout.Cancel()
+
+            gate.TrySetCanceled(timeout.Token)
+            |> ignore
+
+    let private asValueTask (work: CancellableTask<int>) ct = ValueTask<int>(work ct)
+
     let private sourceTests =
         testList "Sources" [
             testCase
@@ -1756,6 +2005,52 @@ module CancellableTaskTailCallTests =
                 Expect.equal (resultOf (ofFunction CancellationToken.None)) 1 "Plain function"
                 Expect.equal (resultOf (ofTask CancellationToken.None)) 2 "Task"
 
+            testCase "and! combines a CancellableTask with a hot Task"
+            <| fun () ->
+                checkMerge [ "left" ]
+                <| fun _ left _ ->
+                    tailCallCancellableTask {
+                        let! a = left
+                        and! b = Task.FromResult 29
+                        return a, b
+                    }
+
+            testCase "and! starts a CancellableTask while a hot Task is pending"
+            <| fun () ->
+                checkMerge [ "right" ]
+                <| fun hot _ right ->
+                    tailCallCancellableTask {
+                        let! a = hot
+                        and! b = right
+                        return a, b
+                    }
+
+            testCase "and! starts a cancellable ValueTask while a CancellableTask is pending"
+            <| fun () ->
+                checkMerge [
+                    "left"
+                    "right"
+                ]
+                <| fun _ left right ->
+                    tailCallCancellableTask {
+                        let! a = left
+                        and! b = asValueTask right
+                        return a, b
+                    }
+
+            testCase "and! starts a CancellableTask while a cancellable ValueTask is pending"
+            <| fun () ->
+                checkMerge [
+                    "left"
+                    "right"
+                ]
+                <| fun _ left right ->
+                    tailCallCancellableTask {
+                        let! a = asValueTask left
+                        and! b = right
+                        return a, b
+                    }
+
             testCase "let! and and! of cancellable tasks still combine"
             <| fun () ->
                 let work: CancellableTask<int> =
@@ -1770,6 +2065,12 @@ module CancellableTaskTailCallTests =
 
     let private reentrancyTests =
         testList "Reentrancy" [
+            testCase "A hand-over callback sees the new context and suppressed flow"
+            <| fun () -> checkProbe "suppressed" 0
+
+            testCase "A hand-over callback sees the new context and enabled flow"
+            <| fun () -> checkProbe "flowing" 0
+
             testCase
                 "A synchronous hand-over can restore the caller context before the callee starts"
             <| fun () ->
@@ -1877,8 +2178,99 @@ module CancellableTaskTailCallTests =
             : CancellableTask<'T> =
             fun ct -> __runtimeAsyncReturn (code ct)
 
+    let private checkThreadState () =
+        Expect.isNull (RuntimeTailCallState.Current.TakeNext()) "No callee remains on this thread."
+        let fresh = tailCallCancellableTask { return 71 }
+        let work = chain 2 -1 ignore fresh CancellationToken.None
+        Expect.equal (resultOf work) 71 "A new chain on the same thread owns its result."
+
+    [<MethodImpl(MethodImplOptions.NoInlining)>]
+    let private runFailingAdapter depth =
+        let adapter = RuntimeTailCallable<int>()
+        adapter.Body <- fun _ -> raise (InvalidOperationException "adapter")
+        let asFunction: CancellableTask<int> = unbox (box adapter)
+        let error = exceptionOf (chain depth -1 ignore asFunction CancellationToken.None)
+
+        Expect.isTrue
+            (error :? InvalidOperationException)
+            $"Depth {depth}: the exception of the adapter: {error}"
+
+        WeakReference(adapter)
+
+    [<MethodImpl(MethodImplOptions.NoInlining)>]
+    let private startWithMarker depth (gate: Task<int>) =
+        let marker = AsyncLocal<obj>()
+        let mutable reference = None
+
+        let last =
+            tailCallCancellableTask {
+                marker.Value <- null
+                return! gate
+            }
+
+        let step =
+            tailCallCancellableTask {
+                marker.Value <- obj ()
+                reference <- Some(WeakReference(marker.Value))
+                return! last
+            }
+
+        let work = chain depth -1 ignore step CancellationToken.None
+
+        match reference with
+        | None -> failtest "The step did not install the marker."
+        | Some value -> value, work
+
+    let private checkReleased (reference: WeakReference) =
+        GC.Collect(2, GCCollectionMode.Forced, true, true)
+        GC.WaitForPendingFinalizers()
+        GC.Collect(2, GCCollectionMode.Forced, true, true)
+        Expect.isFalse reference.IsAlive "The thread must release the object."
+
+    [<MethodImpl(MethodImplOptions.NoInlining)>]
+    let private releaseGate (gate: TaskCompletionSource<int>) = gate.SetResult 1
+
     let private runtimeTests =
         testList "Runtime async" [
+            testCase
+                "A pre-cancelled invocation skips the body and returns a cancelled task with the same token"
+            <| fun () ->
+                use cts = new CancellationTokenSource()
+                cts.Cancel()
+                let mutable starts = 0
+
+                let body =
+                    tailCallCancellableTask {
+                        starts <- starts + 1
+                        return 23
+                    }
+
+                let adapter = RuntimeTailCallable<int>()
+
+                adapter.Body <-
+                    fun _ ->
+                        starts <- starts + 1
+                        Task.FromResult 23
+
+                let asFunction: CancellableTask<int> = unbox (box adapter)
+
+                for start in
+                    [
+                        body
+                        asFunction
+                    ] do
+                    let work = start cts.Token
+                    Expect.equal starts 0 "The cancelled invocation did not start the body."
+                    Expect.isTrue work.IsCanceled "The invocation returned a cancelled task."
+
+                    match exceptionOf work with
+                    | :? OperationCanceledException as error ->
+                        Expect.equal
+                            error.CancellationToken
+                            cts.Token
+                            "The task keeps the caller's token."
+                    | error -> failtest $"Expected cancellation. Got {error}."
+
             testCase "A derived builder with a custom Run awaits its tail callee"
             <| fun () ->
                 let derived = CustomRunBuilder()
@@ -1891,7 +2283,7 @@ module CancellableTaskTailCallTests =
 
                 Expect.equal (resultOf pending) 37 "The leaf supplied the result"
 
-                Expect.isNull RuntimeTailCallState.Current.Next "No callee remains on this thread"
+                checkThreadState ()
 
             testCase "A pending plain task in each step does not grow the stack of the tail chain"
             <| fun () ->
@@ -1956,25 +2348,32 @@ module CancellableTaskTailCallTests =
                 Expect.equal direct 112 "The adapter result"
                 Expect.equal throughChain 112 "The adapter result at the end of a chain"
 
+            testCase "A pending step releases the AsyncLocal value that it cleared"
+            <| fun () ->
+                let depth = beyondLimit ()
+
+                onThread
+                    largeStack
+                    (fun () ->
+                        let gate = TaskCompletionSource<int>()
+                        let reference, work = startWithMarker depth gate.Task
+
+                        try
+                            Expect.isFalse work.IsCompleted "The last step is waiting."
+                            checkReleased reference
+                        finally
+                            gate.SetResult 47
+
+                        Expect.equal (resultOf work) 47 "The last step completes the chain."
+                    )
+
             testCase "The thread does not keep an adapter body alive after the chain"
             <| fun () ->
                 let depth = beyondLimit ()
 
-                let alive =
-                    onThread
-                        largeStack
-                        (fun () ->
-                            let adapter = runAdapterChain depth
-                            GC.Collect(2, GCCollectionMode.Forced, true, true)
-                            GC.WaitForPendingFinalizers()
-                            GC.Collect(2, GCCollectionMode.Forced, true, true)
-                            adapter.IsAlive
-                        )
+                onThread largeStack (fun () -> checkReleased (runAdapterChain depth))
 
-                Expect.isFalse alive "The adapter is collected while the thread is alive"
-
-            testCase
-                "A tail call to an adapter that throws faults the chain and leaves no state on the thread, below and above the limit"
+            testCase "A throwing adapter faults the chain and is released below and above the limit"
             <| fun () ->
                 for depth in
                     [
@@ -1982,41 +2381,13 @@ module CancellableTaskTailCallTests =
                         3
                         beyondLimit ()
                     ] do
-                    let error, owner, stateDepth, driver, step, calling =
-                        onThread
-                            largeStack
-                            (fun () ->
-                                let adapter = RuntimeTailCallable<int>()
-
-                                adapter.Body <-
-                                    fun _ -> raise (InvalidOperationException "adapter")
-
-                                let asFunction: CancellableTask<int> = unbox (box adapter)
-
-                                let error =
-                                    exceptionOf (
-                                        chain depth -1 ignore asFunction CancellationToken.None
-                                    )
-
-                                let state = RuntimeTailCallState.Current
-
-                                error,
-                                state.Owner,
-                                state.Depth,
-                                state.Driver,
-                                state.Step,
-                                state.Calling
-                            )
-
-                    Expect.isTrue
-                        (error :? InvalidOperationException)
-                        $"Depth {depth}: the exception of the adapter: {error}"
-
-                    Expect.isNull owner $"Depth {depth}: Owner"
-                    Expect.equal stateDepth 0 $"Depth {depth}: Depth"
-                    Expect.isNull driver $"Depth {depth}: Driver"
-                    Expect.equal step 0L $"Depth {depth}: Step"
-                    Expect.isNull calling $"Depth {depth}: Calling"
+                    onThread
+                        largeStack
+                        (fun () ->
+                            let adapter = runFailingAdapter depth
+                            checkReleased adapter
+                            checkThreadState ()
+                        )
 
             testCase "A null task from an adapter after resumption faults the chain"
             <| fun () ->
@@ -2059,7 +2430,7 @@ module CancellableTaskTailCallTests =
                     Expect.isTrue work.IsFaulted "The chain must publish the fault."
 
             testCase
-                "The thread that resumes a driven step and runs the rest of the chain keeps no state"
+                "The thread that resumes a driven step releases the marker and can run a fresh chain"
             <| fun () ->
                 let depth = beyondLimit ()
                 let gate = TaskCompletionSource<int>()
@@ -2069,12 +2440,14 @@ module CancellableTaskTailCallTests =
                 let asFunction: CancellableTask<int> = unbox (box adapter)
 
                 let marker = AsyncLocal<obj>()
+                let mutable reference = None
 
                 let step: CancellableTask<int> =
                     tailCallCancellableTask {
                         let! _ = gate.Task.ConfigureAwait(false)
                         resumed.Value <- Thread.CurrentThread.ManagedThreadId
                         marker.Value <- obj ()
+                        reference <- Some(WeakReference(marker.Value))
                         return! chain 3 -1 ignore asFunction
                     }
 
@@ -2083,20 +2456,18 @@ module CancellableTaskTailCallTests =
                         largeStack
                         (fun () -> chain depth -1 ignore step CancellationToken.None)
 
-                let releaser, completed, owner, driver, calling, handback, handbackContext =
+                let releaser, completed =
                     onThread
                         largeStack
                         (fun () ->
-                            gate.SetResult 1
-                            let state = RuntimeTailCallState.Current
+                            releaseGate gate
 
-                            Thread.CurrentThread.ManagedThreadId,
-                            task.IsCompleted,
-                            state.Owner,
-                            state.Driver,
-                            state.Calling,
-                            state.Handback,
-                            state.HandbackFlow.Context
+                            match reference with
+                            | Some value -> checkReleased value
+                            | None -> failtest "The resumed step did not install the marker."
+
+                            checkThreadState ()
+                            Thread.CurrentThread.ManagedThreadId, task.IsCompleted
                         )
 
                 Expect.equal
@@ -2106,11 +2477,6 @@ module CancellableTaskTailCallTests =
 
                 Expect.isTrue completed "The chain completes on that thread"
                 Expect.equal (resultOf task) 49 "The result of the adapter"
-                Expect.isNull owner "Owner"
-                Expect.isNull driver "Driver"
-                Expect.isNull calling "Calling"
-                Expect.isNull handback "Handback"
-                Expect.isNull handbackContext "The context of HandbackFlow"
 
             testCase "A ReturnFromFinal outside Run does not change the next body on the thread"
             <| fun () ->
