@@ -15,6 +15,7 @@
     <Compile Include="AsynchonousCompletionBenchmark.fs" />
     <Compile Include="FileWritingBenchmarks.fs" />
     <Compile Include="ParallelAsyncBenchmarks.fs" />
+    <Compile Include="TailCallBenchmarks.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
