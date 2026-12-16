@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>10.0</LangVersion>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeAsync)' == 'true'">
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+    <Features>$(Features);runtime-async=on</Features>
+    <DefineConstants>$(DefineConstants);RUNTIME_ASYNC</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/IcedTasks/IcedTasks.fsproj" />
+    <PackageReference Include="FSharp.Core" VersionOverride="10.1.404" Condition="'$(RuntimeAsync)' != 'true'" />
+    <PackageReference Include="FSharp.Core" VersionOverride="11.0.101" Condition="'$(RuntimeAsync)' == 'true'" />
+    <Compile Include="Examples.fs" />
+  </ItemGroup>
+</Project>

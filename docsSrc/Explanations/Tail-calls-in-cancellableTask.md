@@ -148,6 +148,12 @@ This call keeps the caller alive until the callee completes. If you use this pat
 - Only the computation expression should call `ReturnFromFinal`. A direct call can leave a callee on the thread. A new body clears it at entry. A body that resumes on that thread can take the wrong callee.
 - The `[<TailCall>]` attribute (warning FS3569) cannot check these builders. It reports a warning on each `return!` of an inline builder, also on a correct tail call.
 
+## Check a recursive cycle
+
+The optional [IcedTasks analyzer](https://github.com/TheAngryByrd/IcedTasks/tree/master/analyzers) reports `ICED001` when it cannot verify a recursive call in a `tailCallCancellableTask` expression. It checks the builder methods that F# selected. It can find pending work after a call and a change of builder in a mutually recursive cycle.
+
+The analyzer checks one file at a time. Calls through function values or other assemblies can hide a cycle. Test deep recursion in a separate process.
+
 ## Cost
 
 Use a `while` loop when you can express the same work in either form. A tail call limits stack use, but each step can still allocate memory.

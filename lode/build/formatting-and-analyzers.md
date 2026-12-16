@@ -38,4 +38,23 @@ flowchart LR
     ci["CI CheckFormatCode"] --> check["fantomas --check, exit 99 fails"]
 ```
 
+## Tail calls in consumer code
+
+The optional [IcedTasks analyzer](../../analyzers/README.md) uses its own tool manifest. Run `pwsh -File analyzers/verify.ps1` from the repository root. The runtime package has no project reference to the analyzer.
+
+For `return! loop n`, check the typed tree for the resolved builder's `ReturnFromFinal(Source(loop n))`. A wrapped call can still reach a driver instruction in IL. The original function must reach the builder directly. The analyzer also checks that the caller forwards the result of any nested builder.
+
+```mermaid
+flowchart TD
+    Call[Call in an opt-in function] --> Cycle{Can the target reach the caller?}
+    Cycle -->|No| Ignore[No diagnostic]
+    Cycle -->|Yes| Direct{Direct tail call with the same builder?}
+    Direct -->|Yes| Ignore
+    Direct -->|No| Warn[ICED001]
+```
+
+The analyzer uses explicit stacks to walk the typed tree and to find strongly connected components. An edge belongs to a cycle if its endpoints share a component. Both graph passes together take linear time in the number of bindings and edges. A visible subclass of the runtime builder always awaits. The static type can hide a subclass after an upcast.
+
+See the [tail-call contract](../builders/tail-calls.md). The graph covers one typed file. Use the subprocess probes to check runtime stack use.
+
 Related: [FAKE targets](fake-targets.md), [practices](../practices.md).

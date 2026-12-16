@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <Description>Check recursive calls in IcedTasks tailCallCancellableTask expressions.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FSharp.Analyzers.SDK" VersionOverride="0.43.0" PrivateAssets="all" />
+    <Compile Include="TailCalls.fs" />
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <None Include="bin/$(Configuration)/$(TargetFramework)/$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/fs" />
+  </ItemGroup>
+</Project>
