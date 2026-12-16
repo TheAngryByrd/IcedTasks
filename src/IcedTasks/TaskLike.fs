@@ -81,7 +81,8 @@ type TailCallMethodBuilder<'T> =
     val mutable TailDepth: int
 
     member this.AwaitUnsafeOnCompleted<'StateMachine when 'StateMachine :> IAsyncStateMachine>
-        (awaiter: byref<ICriticalNotifyCompletion>, stateMachine: byref<'StateMachine>) =
+        (awaiter: byref<ICriticalNotifyCompletion>, stateMachine: byref<'StateMachine>)
+        =
         this.Inner.AwaitUnsafeOnCompleted(&awaiter, &stateMachine)
 #endif
 
@@ -195,7 +196,9 @@ type MethodBuilder =
 
             typed.AwaitUnsafeOnCompleted(&awaiter, &stateMachine)
 #if NET10_0_OR_GREATER
-        elif System.Type.op_Equality (typeof<'Builder>, typeof<TailCallMethodBuilder<'TOverall>>) then
+        elif
+            System.Type.op_Equality (typeof<'Builder>, typeof<TailCallMethodBuilder<'TOverall>>)
+        then
             let typed = &Unsafe.As<'Builder, TailCallMethodBuilder<'TOverall>>(&builder)
             typed.Inner.AwaitUnsafeOnCompleted(&awaiter, &stateMachine)
 #endif

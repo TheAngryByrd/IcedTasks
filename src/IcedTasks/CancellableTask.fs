@@ -267,7 +267,10 @@ module CancellableTasks =
                                         sm.Data.Result
                                     )
                                 else
-                                    MethodBuilder.SetResult(&sm.Data.MethodBuilder.Inner, sm.Data.Result)
+                                    MethodBuilder.SetResult(
+                                        &sm.Data.MethodBuilder.Inner,
+                                        sm.Data.Result
+                                    )
                             else
                                 match sm.ResumptionDynamicInfo.ResumptionData with
                                 | :? ICriticalNotifyCompletion as awaiter ->
@@ -275,6 +278,7 @@ module CancellableTasks =
                                     // Only static state machines resume at ResumptionPoint. Here a nonzero value tells
                                     // ReturnFromFinal that the step suspended.
                                     sm.ResumptionPoint <- 1
+
                                     MethodBuilder.AwaitOnCompleted(
                                         &sm.Data.MethodBuilder.Inner,
                                         &awaiter,
@@ -294,9 +298,15 @@ module CancellableTasks =
                                     sm.ResumptionPoint
                                     <> 0
                                 then
-                                    MethodBuilder.SetResult(&sm.Data.MethodBuilder.Inner, sm.Data.Result)
+                                    MethodBuilder.SetResult(
+                                        &sm.Data.MethodBuilder.Inner,
+                                        sm.Data.Result
+                                    )
 
-                                MethodBuilder.SetException(&sm.Data.MethodBuilder.TailCallPromise, exn)
+                                MethodBuilder.SetException(
+                                    &sm.Data.MethodBuilder.TailCallPromise,
+                                    exn
+                                )
                             else
                                 MethodBuilder.SetException(&sm.Data.MethodBuilder.Inner, exn)
 
@@ -310,7 +320,9 @@ module CancellableTasks =
                         if ct.IsCancellationRequested then
                             Task.FromCanceled<_>(ct)
                         else
-                            let mutable sm = CancellableTaskBaseStateMachine<'T, TailCallMethodBuilder<'T>>()
+                            let mutable sm =
+                                CancellableTaskBaseStateMachine<'T, TailCallMethodBuilder<'T>>()
+
                             sm.Data.CancellationToken <- ct
                             sm.ResumptionDynamicInfo <- newResumptionInfo ()
                             sm.Data.MethodBuilder.Inner <- AsyncTaskMethodBuilder<'T>.Create()
@@ -321,7 +333,9 @@ module CancellableTasks =
                         if ct.IsCancellationRequested then
                             Task.FromCanceled<_>(ct)
                         else
-                            let mutable sm = CancellableTaskBaseStateMachine<'T, TailCallMethodBuilder<'T>>()
+                            let mutable sm =
+                                CancellableTaskBaseStateMachine<'T, TailCallMethodBuilder<'T>>()
+
                             sm.Data.CancellationToken <- ct
                             sm.Data.MethodBuilder.TailDepth <- depth
                             sm.ResumptionDynamicInfo <- newResumptionInfo ()
@@ -330,7 +344,9 @@ module CancellableTasks =
                             sm.Data.MethodBuilder.Inner.Task
 
                     member _.StartTailCall(ct, promise) =
-                        let mutable sm = CancellableTaskBaseStateMachine<'T, TailCallMethodBuilder<'T>>()
+                        let mutable sm =
+                            CancellableTaskBaseStateMachine<'T, TailCallMethodBuilder<'T>>()
+
                         sm.Data.CancellationToken <- ct
                         sm.Data.MethodBuilder.TailCallPromise <- promise
                         sm.Data.MethodBuilder.IsTailCall <- true
@@ -350,9 +366,14 @@ module CancellableTasks =
 
 
         /// Hosts the task code in a state machine and starts the task.
-        member inline _.Run(code: CancellableTaskBaseCode<'T, 'T, TailCallMethodBuilder<'T>>) : CancellableTask<'T> =
+        member inline _.Run
+            (code: CancellableTaskBaseCode<'T, 'T, TailCallMethodBuilder<'T>>)
+            : CancellableTask<'T> =
             if __useResumableCode then
-                __stateMachine<CancellableTaskBaseStateMachineData<'T, TailCallMethodBuilder<'T>>, CancellableTask<'T>>
+                __stateMachine<
+                    CancellableTaskBaseStateMachineData<'T, TailCallMethodBuilder<'T>>,
+                    CancellableTask<'T>
+                 >
                     (MoveNextMethodImpl<_>(fun sm ->
                         //-- RESUMABLE CODE START
                         __resumeAt sm.ResumptionPoint
@@ -377,7 +398,10 @@ module CancellableTasks =
                                         sm.Data.Result
                                     )
                                 else
-                                    MethodBuilder.SetResult(&sm.Data.MethodBuilder.Inner, sm.Data.Result)
+                                    MethodBuilder.SetResult(
+                                        &sm.Data.MethodBuilder.Inner,
+                                        sm.Data.Result
+                                    )
                         with exn ->
                             __stack_exn <- exn
                         // Run SetException outside the stack unwind, see https://github.com/dotnet/roslyn/issues/26567
@@ -389,9 +413,15 @@ module CancellableTasks =
                                     sm.ResumptionPoint
                                     <> 0
                                 then
-                                    MethodBuilder.SetResult(&sm.Data.MethodBuilder.Inner, sm.Data.Result)
+                                    MethodBuilder.SetResult(
+                                        &sm.Data.MethodBuilder.Inner,
+                                        sm.Data.Result
+                                    )
 
-                                MethodBuilder.SetException(&sm.Data.MethodBuilder.TailCallPromise, exn)
+                                MethodBuilder.SetException(
+                                    &sm.Data.MethodBuilder.TailCallPromise,
+                                    exn
+                                )
                             else
                                 MethodBuilder.SetException(&sm.Data.MethodBuilder.Inner, exn)
                     //-- RESUMABLE CODE END
