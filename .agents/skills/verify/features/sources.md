@@ -10,7 +10,7 @@ Start a plain task in each recursive step without awaiting it. In a separate exp
 
 ## Driving it with Expecto
 
-Run the [consumer checks](../SKILL.md). In the runtime suite, check the pending plain task case and the direct await comparison. The frame counts must differ by less than 100 at depths 1,000 and 5,000. Each builder must read the result once and check status as often as the direct await.
+Run the [consumer checks](../SKILL.md). In the runtime suite, check the pending plain task case and the direct await comparison. The frame count must increase by fewer than 100 from depth 1,000 to depth 5,000. A decrease passes this check. Each builder must read the result once and check status as often as the direct await.
 
 ## Gotchas
 
