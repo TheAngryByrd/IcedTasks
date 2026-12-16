@@ -6,7 +6,7 @@ Direct recursion, mutual recursion, asynchronous waits, and inline resumption.
 
 ## How to get to it (user POV)
 
-Write a recursive `cancellableTask` with a final `return!` of another unstarted `cancellableTask`. Start the result with a token.
+Write a recursive `tailCallCancellableTask` with a final `return!` of another unstarted `tailCallCancellableTask`. Start the result with a token.
 
 ## Driving it with Expecto
 

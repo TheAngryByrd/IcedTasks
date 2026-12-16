@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Exercise IcedTasks cancellableTask tail calls in separately compiled F# consumers after changes to either builder or driver.
+description: Exercise IcedTasks tailCallCancellableTask expressions in separately compiled F# consumers after changes to either builder or driver.
 ---
 
 # Verify IcedTasks tail calls

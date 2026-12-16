@@ -1,13 +1,13 @@
 ---
 name: tail-call-cleanup
-description: Check task ownership and cleanup when changing the state-machine cancellableTask hand-over or completion paths.
+description: Check task ownership and cleanup when changing the state-machine tailCallCancellableTask hand-over or completion paths.
 ---
 
 # Tail-call cleanup
 
-Use this check for `CancellableTaskBuilder.ReturnFromFinal`, `Run`, and `RunDynamic` in `src/IcedTasks/CancellableTask.fs`. Read the [hand-over rules](../../../lode/builders/tail-calls.md) first.
+Use this check for `TailCallCancellableTaskBuilder.ReturnFromFinal`, `Run`, and `RunDynamic` in `src/IcedTasks/CancellableTask.fs`. Read the [hand-over rules](../../../lode/builders/tail-calls.md) first.
 
-Last checked code commit: `c1c7dbb43bf7cbd924280c6f00c90f14277dec56`.
+Last checked code commit: `9abe2c3ac71521ad5a5f3eebc18f542b77b0b37d`.
 
 ## What to check
 
