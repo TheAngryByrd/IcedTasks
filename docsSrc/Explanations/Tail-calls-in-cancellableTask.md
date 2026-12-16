@@ -37,9 +37,56 @@ A tail call occurs only when all of these conditions are true:
 
 In other cases, `return!` awaits the callee, as in earlier versions.
 
-## Migrate direct calls to Source
+## Migrate a derived builder
 
-If you use `let!` or `return!`, you do not need to change your code. Existing binaries continue to work.
+This breaking change affects builders that inherit `CancellableTaskBuilder` or `RuntimeCancellableTaskBuilder` and define a custom `ReturnFrom`.
+The built-in `cancellableTask` needs no change. Existing binaries continue to work.
+
+For a tail `return!`, F# 10 and later call the inherited `ReturnFromFinal` unless the derived builder supplies a matching overload.
+This can bypass your custom `ReturnFrom` and change the result without a warning.
+If no overload accepts the value from `Source`, compilation can fail with `FS0041`.
+
+Check the type that `Source` returns for each custom `ReturnFrom` overload.
+
+### If the source type stays the same
+
+Add a matching `ReturnFromFinal` member that calls your custom `ReturnFrom`.
+For example, if `Source` returns `TaskAwaiter<int>`, add this member to the derived builder.
+
+```fsharp
+member inline this.ReturnFromFinal(x: System.Runtime.CompilerServices.TaskAwaiter<int>) =
+    this.ReturnFrom(x)
+```
+
+### If the builder inherits Source for a cancellable task
+
+On .NET 10 and later, the inherited `Source` for `CancellableTask<'T>` returns a struct in all F# language versions.
+This change can also bypass your custom `ReturnFrom` when `return!` is inside `try/finally`.
+Add both members below to the derived builder. Replace `int` with the result type of your computation.
+
+For a state-machine builder with a custom `ReturnFrom` that takes `CancellationToken -> TaskAwaiter<int>`, use `SourceAwaiter`.
+
+```fsharp
+member inline this.ReturnFrom(x: CancellableTaskSource<int>) =
+    this.ReturnFrom(this.SourceAwaiter(x.CancellableTask))
+
+member inline this.ReturnFromFinal(x: CancellableTaskSource<int>) =
+    this.ReturnFrom(x)
+```
+
+For a runtime-async builder with a custom `ReturnFrom` that takes `WithToken<TaskAwaiter<int>>`, use `SourceWithToken`.
+
+```fsharp
+member inline this.ReturnFrom(x: RuntimeCancellableTaskSource<int>) =
+    this.ReturnFrom(this.SourceWithToken(x.CancellableTask))
+
+member inline this.ReturnFromFinal(x: RuntimeCancellableTaskSource<int>) =
+    this.ReturnFrom(x)
+```
+
+After either migration, recompile the consumer. Check the result of a tail `return!` and a `return!` inside `try/finally`.
+
+## Migrate direct calls to Source
 
 On `net10.0` and later, a direct F# call to `cancellableTask.Source(f)` for a `CancellableTask<'T>` returns a struct. If your code needs the previous return type, change the call before you compile it again.
 
@@ -126,8 +173,18 @@ This call keeps the caller alive until the callee completes. If you use this pat
 
 ## Cost
 
-A single non-recursive `return!` of a `cancellableTask` costs about 1 to 2 ns more than in earlier versions, with no allocation. A `let! ... and! ...` of two `cancellableTask` values costs about 12 ns and 32 B more.
+Use a `while` loop when you can express the same work in either form. A tail call limits stack use, but each step can still allocate memory.
+
+In a .NET 11 Release benchmark on 16 December 2026, both loops computed the sum of 128 integers without suspension.
+The state-machine `while` loop allocated 216 B per sum. Tail recursion allocated 19,128 B.
+With runtime async, the `while` loop allocated 128 B and tail recursion allocated 13,120 B.
+These figures measure total allocation. They do not show how much memory stays in use at one time.
+See the [benchmarks for both builders](https://github.com/TheAngryByrd/IcedTasks/pull/90) for the workload and comparison with earlier code.
 
 The state machine data of the cancellable builders has three new fields. In the `net10.0` build, a start that suspends allocates about 16 B more in `cancellableTask` and `backgroundCancellableTask`, and about 24 B more in `cancellableValueTask`. These numbers come from one measurement of a start with one suspended `let!` on 2026-11-30.
 
-The runtime-async `cancellableTask` allocates a driver when the chain passes the depth limit. The driver adds a continuation for each step that still waits when its `Body` call returns. In two .NET 11 Release runs, a single `return!` of a stored, synchronous `cancellableTask<int>` allocated no memory. A loop of depth 100 with a yield at each step allocated about 42 KB per run. The driver does not check `IsCompleted` before a runtime-async builder calls `AsyncHelpers.Await`.
+The runtime-async `cancellableTask` allocates a driver when the chain passes the depth limit. The driver adds a continuation for each step that still waits when its `Body` call returns.
+
+In a separate .NET 11 Release benchmark on 16 December 2026, each invocation created and ran the outer runtime-async computation.
+It used `return!` with a stored, synchronous `cancellableTask<int>` that returned 42.
+The complete invocation allocated 200 B on this branch and 176 B on `master` at `090b846`.

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Add a `net10.0` library build. In it, a tail `return!` of a `cancellableTask` value in `cancellableTask` is a tail call when the consumer compiles with F# 10 or later. By default, the chain awaits up to 64 consecutive tail calls before handover. It can hand over earlier when stack space is low. The driver limits stack use. The `AppContext` setting `IcedTasks.CancellableTask.TailCallBindDepth` or the environment variable `IcedTasks__CancellableTask__TailCallBindDepth` changes the limit. The built-in runtime-async `cancellableTask` on `net11.0` has the same behavior. A builder that inherits `RuntimeCancellableTaskBuilder` awaits each callee](https://github.com/TheAngryByrd/IcedTasks/pull/90) - Credits @TheAngryByrd
 
 ### Changed
+- [**Breaking change for derived builders.** Recompilation can bypass a custom `ReturnFrom` and change the result without a warning. Compilation can also fail with `FS0041`. On .NET 10 and later, add a `ReturnFrom` overload if the inherited `Source` now returns a struct. This applies to all F# language versions. For tail calls in F# 10 and later, add a matching `ReturnFromFinal` for each custom `ReturnFrom` overload](https://github.com/TheAngryByrd/IcedTasks/pull/90) - Credits @TheAngryByrd
+
 - [On `net10.0` and later, direct F# calls to `cancellableTask.Source(f)` for a `CancellableTask<'T>` return a struct. To get the previous return type, use `cancellableTask.SourceAwaiter(f)` for the state-machine builder or `cancellableTask.SourceWithToken(f)` for the runtime-async builder. Existing binaries continue to work](https://github.com/TheAngryByrd/IcedTasks/pull/90) - Credits @TheAngryByrd
 
 ## [0.12.0-beta002] - 2026-11-23

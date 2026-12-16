@@ -30,7 +30,8 @@ module CancellableTasks =
     /// CancellationToken -> Task
     type CancellableTask = CancellationToken -> Task
 
-    /// Contains methods to build CancellableTasks using the F# computation expression syntax
+    /// <summary>Builds cancellable tasks with F# computation expressions.</summary>
+    /// <remarks>On .NET 10 and later, a derived builder can bypass a custom <c>ReturnFrom</c>. Add a matching <c>ReturnFromFinal</c>. If <c>Source</c> now returns a struct, also add a <c>ReturnFrom</c> overload for that struct.</remarks>
     type CancellableTaskBuilder() =
 
         inherit CancellableTaskBuilderBase()

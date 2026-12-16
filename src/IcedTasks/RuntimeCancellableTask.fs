@@ -477,6 +477,7 @@ module RuntimeCancellableTasks =
     /// <remarks>
     /// Each call runs the computation again with the token that the caller gives.
     /// If the token is cancelled at the call, the task is cancelled and the computation does not run.
+    /// In a derived builder, add a matching <c>ReturnFromFinal</c> for each custom <c>ReturnFrom</c>. If <c>Source</c> now returns a struct, also add a <c>ReturnFrom</c> overload for that struct.
     /// </remarks>
     type RuntimeCancellableTaskBuilder() =
         inherit RuntimeCancellableTaskBuilderBase()

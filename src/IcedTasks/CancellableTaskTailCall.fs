@@ -73,8 +73,8 @@ module CancellableTaskTailCallDepth =
 
 /// <summary>The flow state of a step at its tail call: its execution context, whether its flow is suppressed,
 /// and its synchronization context.</summary>
-/// <remarks>A step that hands over returns before its callee starts, and the method builder then restores the state
-/// of the thread. The next step starts with this state, as it would start inside the step.</remarks>
+/// <remarks>When a step queues its callee, the method builder restores the thread state before the loop starts the callee.
+/// A resumed step with sufficient stack space can start its callee before it returns.</remarks>
 [<Struct; NoComparison; NoEquality>]
 type TailCallFlow = {
     /// The execution context of the step, captured with flow enabled.
