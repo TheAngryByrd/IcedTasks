@@ -73,7 +73,7 @@ task.ConfigureAwait(false).GetAwaiter()
 
 ## Tests
 
-`tests/IcedTasks.Tests/CancellableTaskTailCallTests.fs` runs in `IcedTasks.Tests` (state machine, net10.0 and net11.0) and in `IcedTasks.Tests.RuntimeAsync` (`TEST_RUNTIME_ASYNC`). The tests that call `requireBoundedStack` first compare frame counts on a 64 MB stack. The inline resumption and pending `backgroundCancellableTask` tests each run on a 1 MB stack in a child process. Each depth setting test starts a fresh process because the builder caches the limit.
+`tests/IcedTasks.Tests/CancellableTaskTailCallTests.fs` runs in `IcedTasks.Tests` (state machine, net10.0 and net11.0) and in `IcedTasks.Tests.RuntimeAsync` (`TEST_RUNTIME_ASYNC`). The tests that call `requireBoundedStack` first compare frame counts at depths 1000 and 5000 on a 64 MB stack. They stop the deep run if the count grows by 100 or more. A decrease in frame count does not indicate stack growth. The inline resumption and pending `backgroundCancellableTask` tests each run on a 1 MB stack in a child process. Each depth setting test starts a fresh process because the builder caches the limit.
 
 `checkCallbackOrder` detects synchronous hand-over at depth zero and above the default limit. Context restoration can run an `AsyncLocal` callback before the loop starts the callee. A `let!` followed by `return` starts the callee first and keeps the caller alive.
 

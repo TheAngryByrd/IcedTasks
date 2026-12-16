@@ -101,10 +101,8 @@ module CancellableTaskTailCallTests =
 
         shallow,
         deep,
-        abs (
-            deep
-            - shallow
-        )
+        deep
+        - shallow
 
     let private requireBoundedStack (frames: int -> int) =
         let shallow, deep, growth = frameGrowth frames
@@ -114,7 +112,7 @@ module CancellableTaskTailCallTests =
             >= 100
         then
             failtest
-                $"The stack grows with depth ({shallow} and {deep} frames), so the deep run would overflow."
+                $"The stack grows by {growth} frames from depth 1000 to 5000 ({shallow} to {deep})."
 
     let private staticFrames n =
         resultOf (framesAt n CancellationToken.None)
@@ -545,7 +543,7 @@ module CancellableTaskTailCallTests =
             testCase "An invalid AppContext limit selects 64 even with a valid environment limit"
             <| fun () -> checkProbe "invalid" 3
 
-            testCase "A tail chain has the same number of frames at depth 1000 and 5000"
+            testCase "A tail chain adds fewer than 100 frames from depth 1000 to 5000"
             <| fun () ->
                 requireLimitBetween 0 1000
                 let shallow, deep, growth = frameGrowth staticFrames
@@ -556,7 +554,7 @@ module CancellableTaskTailCallTests =
                     $"Frames at depth 1000: {shallow}, at depth 5000: {deep}."
 
             testCase
-                "A tail loop whose steps each bind a synchronous chain past the depth limit has the same number of frames at depth 1000 and 5000"
+                "A tail loop whose steps each bind a synchronous chain past the depth limit adds fewer than 100 frames from depth 1000 to 5000"
             <| fun () ->
                 requireLimitBetween 0 1000
 
@@ -569,7 +567,7 @@ module CancellableTaskTailCallTests =
                     $"Frames at depth 1000: {shallow}, at depth 5000: {deep}."
 
             testCase
-                "A tail loop whose steps each start a tailCallCancellableTask that suspends, and do not await it, has the same number of frames at depth 1000 and 5000"
+                "A tail loop whose steps each start a tailCallCancellableTask that suspends, and do not await it, adds fewer than 100 frames from depth 1000 to 5000"
             <| fun () ->
                 requireLimitBetween 0 1000
                 let gate = TaskCompletionSource<int>()
