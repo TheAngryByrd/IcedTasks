@@ -317,13 +317,22 @@ module CancellableTaskTailCallTests =
         let foreign = ResizeArray<Task<int>>()
         let mutable active = 0
         let mutable resumed = 0
-        let mutable lowStack = false
+        let mutable nested = false
+        let mutable deferred = false
 
         let register (continuation: Action) =
             let last: CancellableTask<int> =
                 tailCallCancellableTask {
                     active <- active + 1
+
+                    if active > 1 then
+                        nested <- true
+
                     continuation.Invoke()
+
+                    if resumed < depth then
+                        deferred <- true
+
                     active <- active - 1
                     return 123
                 }
@@ -342,15 +351,18 @@ module CancellableTaskTailCallTests =
                             resumed
                             + 1
 
-                        if not (CancellableTaskTailCallDepth.HasStackRoom()) then
-                            lowStack <- true
-
                     return! loop (n - one)
             }
 
         let result = resultOf (chain 0 -1 ignore (loop depth) timeout.Token)
         Expect.equal resumed depth "Every continuation runs in a different active chain."
-        Expect.isTrue lowStack "A continuation resumes in the foreign chain with little stack."
+
+        Expect.isTrue nested "A step with stack space starts its callee inside the foreign chain."
+
+        Expect.isTrue
+            deferred
+            "A foreign step returns before the original chain finishes its resumptions."
+
         Expect.equal result 456 "The original chain returns its own result."
         Expect.equal foreign.Count depth "Each await starts one foreign chain."
 
