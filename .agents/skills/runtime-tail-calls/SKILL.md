@@ -7,7 +7,7 @@ description: Check loop ownership and late completion when the .NET 11 IcedTasks
 
 Run this check when changing `RuntimeTailCallCancellableTaskBuilder.Run` in `src/IcedTasks/RuntimeCancellableTask.fs` or `InvokeStep`, `CallStep`, `EnterStep`, `HandOver`, `Loop`, or `Complete` in `src/IcedTasks/RuntimeTailCall.fs`. Compare those functions with the model before each run. Record the last checked code commit here after the comparison. Use the [tail-call contracts](../../../lode/builders/tail-calls.md) and the runtime tests as the specification.
 
-Last checked code commit: `9abe2c3ac71521ad5a5f3eebc18f542b77b0b37d`.
+Last checked code commit: `650f8c6be84cfb5d241614523033fb1f1d20dc02`.
 
 ## Run
 
