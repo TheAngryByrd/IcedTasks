@@ -2154,8 +2154,48 @@ module CancellableTaskTailCallTests =
                 Expect.equal (resultOf (work CancellationToken.None)) 5 "2 + 3"
         ]
 
+    let private checkHandoverCancellation (makeCallee: (unit -> unit) -> CancellableTask<int>) =
+        use source = new CancellationTokenSource()
+        let mutable entered = false
+
+        let marker =
+            AsyncLocal<int>(fun change ->
+                if
+                    change.ThreadContextChanged
+                    && change.CurrentValue = 1
+                then
+                    source.Cancel()
+            )
+
+        let callee = makeCallee (fun () -> entered <- true)
+
+        let step =
+            tailCallCancellableTask {
+                marker.Value <- 1
+                return! callee
+            }
+
+        let work = chain (beyondLimit ()) -1 ignore step source.Token
+        let error = exceptionOf work :?> OperationCanceledException
+
+        Expect.isTrue source.IsCancellationRequested "Restoring the context cancels the token."
+
+        Expect.isFalse entered "The loop does not start the cancelled callee."
+        Expect.isTrue work.IsCanceled "The chain is cancelled."
+
+        Expect.equal error.CancellationToken source.Token "The chain keeps the original token."
+
     let private reentrancyTests =
         testList "Reentrancy" [
+            testCase "Cancellation during hand-over stops the next step"
+            <| fun () ->
+                checkHandoverCancellation (fun enter ->
+                    tailCallCancellableTask {
+                        enter ()
+                        return 42
+                    }
+                )
+
             testCase "A hand-over callback sees the new context and suppressed flow"
             <| fun () -> checkProbe "suppressed" 0
 
@@ -2767,6 +2807,17 @@ module CancellableTaskTailCallTests =
 
     let private stateMachineTests =
         testList "State machine" [
+            testCase "Cancellation during hand-over stops a dynamic callee"
+            <| fun () ->
+                checkHandoverCancellation (fun enter ->
+                    TailCallCancellableTaskBuilder.RunDynamic(
+                        tailCallCancellableTask.Delay(fun () ->
+                            enter ()
+                            tailCallCancellableTask.Return 42
+                        )
+                    )
+                )
+
             testCase "A derived builder with inherited Run starts its callee at depth zero"
             <| fun () ->
                 let builder: TailCallCancellableTaskBuilder = InheritedBuilder()
@@ -2806,55 +2857,6 @@ module CancellableTaskTailCallTests =
                          - 1)
 
                     checkDerivedCleanup dynamic depth
-
-                testCase $"Cancellation during hand-over stops the next step (dynamic = {dynamic})"
-                <| fun () ->
-                    use source = new CancellationTokenSource()
-                    let mutable entered = false
-
-                    let marker =
-                        AsyncLocal<int>(fun change ->
-                            if
-                                change.ThreadContextChanged
-                                && change.CurrentValue = 1
-                            then
-                                source.Cancel()
-                        )
-
-                    let callee: CancellableTask<int> =
-                        if dynamic then
-                            TailCallCancellableTaskBuilder.RunDynamic(
-                                tailCallCancellableTask.Delay(fun () ->
-                                    entered <- true
-                                    tailCallCancellableTask.Return 42
-                                )
-                            )
-                        else
-                            tailCallCancellableTask {
-                                entered <- true
-                                return 42
-                            }
-
-                    let step =
-                        tailCallCancellableTask {
-                            marker.Value <- 1
-                            return! callee
-                        }
-
-                    let work = chain (beyondLimit ()) -1 ignore step source.Token
-                    let error = exceptionOf work :?> OperationCanceledException
-
-                    Expect.isTrue
-                        source.IsCancellationRequested
-                        "Restoring the context cancels the token."
-
-                    Expect.isFalse entered "The loop does not start the cancelled callee."
-                    Expect.isTrue work.IsCanceled "The chain is cancelled."
-
-                    Expect.equal
-                        error.CancellationToken
-                        source.Token
-                        "The chain keeps the original token."
 
                 testCase
                     $"A driven step hands over after a fault and pending disposal (dynamic = {dynamic})"
