@@ -13,6 +13,8 @@ A tail `return!` of a `tailCallCancellableTask` value is a tail call in the `net
 
 `RuntimeTailCallable.InvokeStep` requires a non-null task from `Body`. If an adapter returns a null task, direct invocation throws `InvalidOperationException`. The bound caller and the driver publish that exception through the task of the chain.
 
+The depth limit bounds the number of consecutive callers that await the next step. It does not bound the total allocation or the data that the computation keeps alive. For example, `return! loop (item :: items)` keeps the growing list alive.
+
 ## Decision flow
 
 ```mermaid

@@ -28,7 +28,9 @@ Without tail calls, each `return!` awaits the next call. Each level then stays a
 - If the calls complete synchronously, each level adds frames to the stack. A deep loop can cause a `StackOverflowException`, and the process stops.
 - If the calls wait, each level keeps a task on the heap until the loop ends.
 
-In the `net10.0` and later builds of IcedTasks, `tailCallCancellableTask` makes a tail `return!` of another `tailCallCancellableTask` a tail call. The stack and the heap of a tail loop then stay the same size at any depth, with the exceptions in [Limits](#limits).
+In the `net10.0` and later builds of IcedTasks, `tailCallCancellableTask` makes a tail `return!` of another `tailCallCancellableTask` a tail call. The builder limits the number of callers that wait for the result. After hand-over, the loop can run more steps without keeping a stack frame or a waiting task for each step.
+
+Each step can still allocate memory. For example, if each step adds an item to a list and passes it to the next step, the list grows with the number of calls. See [Limits](#limits).
 
 ## Requirements
 

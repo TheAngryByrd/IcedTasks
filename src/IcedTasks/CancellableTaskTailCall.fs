@@ -62,8 +62,9 @@ module CancellableTaskTailCallDepth =
             parse value
             |> Option.defaultValue DefaultBind
 
-    /// <summary>The number of tail calls in a row that bind the callee and keep their frames.
-    /// After this number, a chain hands its task to each callee, so stack and heap stay constant.</summary>
+    /// <summary>The maximum number of consecutive tail calls that await the callee before hand-over.
+    /// The builder can hand over earlier if stack space is low.
+    /// This limit does not restrict memory allocation in each step.</summary>
     /// <remarks>The value comes from the <c>IcedTasks.CancellableTask.TailCallBindDepth</c> AppContext setting,
     /// or else from the <c>IcedTasks__CancellableTask__TailCallBindDepth</c> environment variable.
     /// The library reads it once, at the first tail call.</remarks>
@@ -149,7 +150,7 @@ type private TaskLoop<'T>(chain: Task<'T>, parent: TaskLoop<'T> | null) =
     member val Flow = Unchecked.defaultof<TailCallFlow> with get, set
 
 /// <summary>Runs the tail calls of one chain in a loop on the current thread.</summary>
-/// <remarks>A chain of tail calls that complete synchronously then uses constant stack.</remarks>
+/// <remarks>The loop can run synchronous steps without adding a stack frame for each call.</remarks>
 [<AbstractClass; Sealed>]
 type CancellableTaskTailCall<'T> private () =
 
