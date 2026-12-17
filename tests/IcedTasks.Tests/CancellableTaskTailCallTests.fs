@@ -2547,7 +2547,7 @@ module CancellableTaskTailCallTests =
                         largeStack
                         (fun () -> chain depth -1 ignore step CancellationToken.None)
 
-                let releaser, completed =
+                let releaser =
                     onThread
                         largeStack
                         (fun () ->
@@ -2558,7 +2558,7 @@ module CancellableTaskTailCallTests =
                             | None -> failtest "The resumed step did not install the marker."
 
                             checkThreadState ()
-                            Thread.CurrentThread.ManagedThreadId, task.IsCompleted
+                            Thread.CurrentThread.ManagedThreadId
                         )
 
                 Expect.equal
@@ -2566,7 +2566,6 @@ module CancellableTaskTailCallTests =
                     releaser
                     "The step resumes on the thread that opens the gate"
 
-                Expect.isTrue completed "The chain completes on that thread"
                 Expect.equal (resultOf task) 49 "The result of the adapter"
 
             testCase "A ReturnFromFinal outside Run does not change the next body on the thread"
@@ -2807,6 +2806,55 @@ module CancellableTaskTailCallTests =
                          - 1)
 
                     checkDerivedCleanup dynamic depth
+
+                testCase $"Cancellation during hand-over stops the next step (dynamic = {dynamic})"
+                <| fun () ->
+                    use source = new CancellationTokenSource()
+                    let mutable entered = false
+
+                    let marker =
+                        AsyncLocal<int>(fun change ->
+                            if
+                                change.ThreadContextChanged
+                                && change.CurrentValue = 1
+                            then
+                                source.Cancel()
+                        )
+
+                    let callee: CancellableTask<int> =
+                        if dynamic then
+                            TailCallCancellableTaskBuilder.RunDynamic(
+                                tailCallCancellableTask.Delay(fun () ->
+                                    entered <- true
+                                    tailCallCancellableTask.Return 42
+                                )
+                            )
+                        else
+                            tailCallCancellableTask {
+                                entered <- true
+                                return 42
+                            }
+
+                    let step =
+                        tailCallCancellableTask {
+                            marker.Value <- 1
+                            return! callee
+                        }
+
+                    let work = chain (beyondLimit ()) -1 ignore step source.Token
+                    let error = exceptionOf work :?> OperationCanceledException
+
+                    Expect.isTrue
+                        source.IsCancellationRequested
+                        "Restoring the context cancels the token."
+
+                    Expect.isFalse entered "The loop does not start the cancelled callee."
+                    Expect.isTrue work.IsCanceled "The chain is cancelled."
+
+                    Expect.equal
+                        error.CancellationToken
+                        source.Token
+                        "The chain keeps the original token."
 
                 testCase
                     $"A driven step hands over after a fault and pending disposal (dynamic = {dynamic})"

@@ -139,7 +139,7 @@ This call keeps the caller alive until the callee completes. If you use this pat
 
 ## Limits
 
-- A callee that the builder cannot recognize is awaited as before. Examples are a curried call such as `return! f n ct`, and a callee inside a wrapper such as `CancellableTask.map`. Write `return! f n` to make a tail call.
+- A callee that the builder cannot recognize is awaited as before. For example, `return! countDown n` passes the function that the builder created. If you define `let f n ct = countDown n ct`, then `return! f n` passes a wrapper. The builder awaits that wrapper. The same limit applies to `CancellableTask.map`.
 - A `Task` or a `ValueTask` does not contain a tail-call step. The builder awaits it.
 - A step that resumes inline inside the code that made it suspend, for example at an awaiter that calls the continuation in `UnsafeOnCompleted`, starts one nested loop. A tail loop of such steps uses more stack at each step, until the stack is low. With little stack space, a step gives its callee back to its active loop. It can do this even when another chain on the same thread resumed the step. Its callee then starts after the code that resumed the step returns. The callee can then see the scheduler of the loop. Do not block that code on the chain result. The loop cannot start the callee until the code returns.
 - The other builders, such as `cancellableTask`, `cancellableValueTask`, `backgroundCancellableTask`, and `coldTask`, do not have tail calls.
