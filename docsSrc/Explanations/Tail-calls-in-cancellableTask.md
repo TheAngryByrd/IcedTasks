@@ -57,7 +57,7 @@ let runCountDown n (cleanup: unit -> unit) =
     }
 ```
 
-Some F# 10 compilers, including the one in SDK `10.0.115`, [select `ReturnFromFinal` inside `use`, `use!`, and `for`](https://github.com/dotnet/fsharp/pull/19403). The state-machine builder still awaits the callee. This lets the step dispose the resource or continue the loop. If you compiled your application with an earlier preview of this builder, rebuild it. The compiler copies the builder code into your application.
+Some F# 10 compilers, including the one in SDK `10.0.115`, [select `ReturnFromFinal` inside `use`, `use!`, and `for`](https://github.com/dotnet/fsharp/pull/19403). The state-machine builder still awaits the callee. This lets the step dispose the resource or continue the loop.
 
 If you need cleanup after each step, use a `while` loop with `try/finally` inside the loop.
 

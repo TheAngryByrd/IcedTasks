@@ -2877,6 +2877,24 @@ module CancellableTaskTailCallTests =
             )
         )
 
+    let inline private afterInner
+        (outer: IDisposable)
+        (inner: IAsyncDisposable)
+        (last: CancellableTask<int>)
+        =
+        let b = tailCallCancellableTask
+
+        b.Delay(fun () ->
+            b.Using(
+                outer,
+                fun _ ->
+                    b.Combine(
+                        b.Using(inner, fun _ -> b.Zero()),
+                        b.Delay(fun () -> b.ReturnFromFinal(b.Source last))
+                    )
+            )
+        )
+
     let inline private leaveScopes
         (fault: exn)
         (caught: ResizeArray<exn>)
@@ -3066,6 +3084,44 @@ module CancellableTaskTailCallTests =
                             "outer"
                         ]
                         "Both resources outlive the leaf."
+
+                testCase
+                    $"A driven step awaits the leaf after only the inner scope closes (dynamic = {dynamic})"
+                <| fun () ->
+                    let events = ConcurrentQueue<string>()
+                    let gate, last = gatedLast events
+                    let outer = TestHelpers.makeDisposable (fun () -> events.Enqueue "outer")
+
+                    let inner =
+                        TestHelpers.makeAsyncDisposable (fun () ->
+                            events.Enqueue "inner"
+                            ValueTask()
+                        )
+
+                    let step =
+                        if dynamic then
+                            TailCallCancellableTaskBuilder.RunDynamic(afterInner outer inner last)
+                        else
+                            tailCallCancellableTask.Run(afterInner outer inner last)
+
+                    let task = chain (beyondLimit ()) -1 ignore step CancellationToken.None
+
+                    try
+                        Expect.isFalse task.IsCompleted "The step waits for the leaf."
+                        Expect.sequenceEqual events [ "inner" ] "Only the inner scope has closed."
+                    finally
+                        gate.SetResult 5
+
+                    Expect.equal (resultOf task) 5 "The step returns the result of the leaf."
+
+                    Expect.sequenceEqual
+                        events
+                        [
+                            "inner"
+                            "last"
+                            "outer"
+                        ]
+                        "The outer scope closes once after the leaf finishes."
 
                 for asyncLoop in
                     [
