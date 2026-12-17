@@ -13,6 +13,7 @@ Benchmark classes in `benchmarks/FSharpBenchmarks/`:
 - `AsyncCompletionBenchmarks` (`AsynchonousCompletionBenchmark.fs`)
 - `FileWriteBenchmarks` (`FileWritingBenchmarks.fs`)
 - `ParallelAsyncBenchmarks` (`ParallelAsyncBenchmarks.fs`)
+- `WhileVsTailCallBenchmarks` and `CancellableTaskCallBenchmarks` (`TailCallBenchmarks.fs`)
 
 Most classes compare a C# baseline with F# `async`, `continueWithTask`, `task`, `valueTask`, `cancellableTask`, and `cancellableValueTask`. `ParallelAsyncBenchmarks` uses an F# baseline. `Program.fs` uses `BenchmarkSwitcher.FromAssembly`, so a filter selects the class.
 
@@ -28,6 +29,18 @@ dotnet run -c Release -f net10.0 -- --filter "*IcedTasks.Benchmarks.AsyncComplet
 ```
 
 `fileWriting.ps1` and `syncCompletion.ps1` run the other classes the same way.
+
+## Tail calls
+
+Run this command from `benchmarks/FSharpBenchmarks` on .NET 11 to compare both builders.
+
+```powershell
+dotnet run -c Release -f net11.0 -- --runtime-async --filter "*WhileVsTailCallBenchmarks*" "*CancellableTaskCallBenchmarks*" --launchCount 3
+```
+
+`WhileVsTailCallBenchmarks` measures one sum from `Count` down to 1. The `while` loop in `cancellableTask` is the baseline. The recursive version uses a tail `return!` in `tailCallCancellableTask`. The counts 16 and 128 are below and above the default [depth limit](../builders/tail-calls.md). When `YieldEachStep` is true, both versions call `Task.Yield()` before each addition. Setup checks both sums against `Count * (Count + 1) / 2`. Compare times and allocations per complete sum for the same builder, count, and yield setting. Allocated bytes do not measure peak live memory.
+
+`CancellableTaskCallBenchmarks` measures a single `return!`, a `let!` followed by `return`, and two inputs with `and!`. Each invocation builds and runs the outer computation. The stored leaves return 42 and 43. Setup checks that `and!` gives 85, so a repeated input fails the check.
 
 ## Runtime-async comparison
 

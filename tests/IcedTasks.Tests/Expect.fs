@@ -17,6 +17,9 @@ module Task =
 module TestHelpers =
     open System.Threading
 
+    let resultWithin (deadline: System.TimeSpan) (task: Task<'T>) =
+        task.WaitAsync(deadline).GetAwaiter().GetResult()
+
     let makeDisposable (callback) =
         { new System.IDisposable with
             member this.Dispose() = callback ()

@@ -7,7 +7,7 @@ index: 12
 
 # How to use the runtime-async task builders
 
-This guide shows how to use the runtime-async builders of IcedTasks: `task`, `backgroundTask`, `valueTask`, `coldTask`, `backgroundColdTask`, `cancellableTask`, `backgroundCancellableTask`, and `cancellableValueTask`.
+This guide shows how to use the runtime-async builders of IcedTasks: `task`, `backgroundTask`, `valueTask`, `coldTask`, `backgroundColdTask`, `cancellableTask`, `tailCallCancellableTask`, `backgroundCancellableTask`, and `cancellableValueTask`.
 
 In a runtime-async method, the .NET 11 runtime suspends and resumes the method. The F# compiler does not generate a state machine for the method. Runtime async is a preview feature of F# 11. For the design and the limits, see [Runtime-async task builders](../Explanations/Runtime-async-task-builders.html).
 
@@ -52,7 +52,7 @@ module Orders =
         }
 ```
 
-In this module, the eight builder names now give the runtime-async builders. The `open` replaces the FSharp.Core `task` and `backgroundTask` builders, and the IcedTasks builders with the same names. Code in other modules continues to use the builders that it opens.
+In this module, the nine builder names now give the runtime-async builders. The `open` replaces the FSharp.Core `task` and `backgroundTask` builders, and the IcedTasks builders with the same names. Code in other modules continues to use the builders that it opens.
 
 If the module also opens `IcedTasks`, put `open IcedTasks.Polyfill.RuntimeTask` after it. The last `open` gives the builder names. A later `open IcedTasks` gives the state-machine `valueTask`, cold, and cancellable builders again.
 
@@ -137,7 +137,7 @@ Use `backgroundTask` for library code that must not continue on the caller `Sync
 
 ## 4. Write cold and cancellable computations
 
-Use `coldTask` for work that must not start until the caller calls it. Use `cancellableTask` or `cancellableValueTask` when the caller gives a `CancellationToken`.
+Use `coldTask` for work that must not start until the caller calls it. Use `cancellableTask` or `cancellableValueTask` when the caller gives a `CancellationToken`. For deep recursion, use [`tailCallCancellableTask`](../Explanations/Tail-calls-in-cancellableTask.html) for each step in the cycle.
 
 ```fsharp
 module Downloads =
@@ -188,7 +188,7 @@ You can build one project for `net10.0` and `net11.0`.
 </PropertyGroup>
 ```
 
-You do not need `#if` around the `open`. A `net10.0` project gets the `net9.0` build of IcedTasks. In that build, the namespace `IcedTasks.Polyfill.RuntimeTask` is empty. Thus, the same code uses the state-machine builders on `net10.0` and the runtime-async builders on `net11.0`. On `net10.0`, `task` and `backgroundTask` come from FSharp.Core, and the other builder names come from IcedTasks.
+You do not need `#if` around the `open`. A `net10.0` project gets the `net10.0` build of IcedTasks. In that build, the namespace `IcedTasks.Polyfill.RuntimeTask` is empty. Thus, the same code uses the state-machine builders on `net10.0` and the runtime-async builders on `net11.0`. On `net10.0`, `task` and `backgroundTask` come from FSharp.Core, and the other builder names come from IcedTasks.
 
 ## 6. Make sure that a method is runtime async
 

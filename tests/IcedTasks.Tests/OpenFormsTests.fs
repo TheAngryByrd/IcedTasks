@@ -140,6 +140,33 @@ module CancellableTasksOpen =
             return result
         }
 
+module QualifiedCancellableTaskBuilder =
+    open IcedTasks.CancellableTaskBase
+
+    let private builder =
+#if NET10_0_OR_GREATER && !TEST_NETSTANDARD2_0 && !TEST_NETSTANDARD2_1
+        IcedTasks.CancellableTasks.CancellableTaskBuilder.tailCallCancellableTask
+#else
+        IcedTasks.CancellableTasks.CancellableTaskBuilder.cancellableTask
+#endif
+
+    let leaf: CancellationToken -> Task<int> = builder { return 11 }
+
+    let returns: CancellationToken -> Task<int> = builder { return! leaf }
+
+    let binds: CancellationToken -> Task<int> =
+        builder {
+            let! x = leaf
+            return x + 1
+        }
+
+    let merges: CancellationToken -> Task<int> =
+        builder {
+            let! a = leaf
+            and! b = leaf
+            return a + b
+        }
+
 module CancellableValueTasksOpen =
     open IcedTasks.CancellableTaskBase
     open IcedTasks.CancellableValueTasks
@@ -341,6 +368,18 @@ let tests =
                 "Each state machine abbreviation resolves"
 
             Expect.equal (PublicAbbreviations.awaitedValue ()) 4 "Awaitable and Awaiter constraints"
+
+        testCase
+            "a qualified cancellableTask with only CancellableTaskBase open binds and returns a cancellable task"
+        <| fun () ->
+            let token = CancellationToken.None
+            let deadline = System.TimeSpan.FromSeconds 10.
+
+            let result = IcedTasks.Tests.TestHelpers.resultWithin deadline
+
+            Expect.equal (result (QualifiedCancellableTaskBuilder.returns token)) 11 "return!"
+            Expect.equal (result (QualifiedCancellableTaskBuilder.binds token)) 12 "let!"
+            Expect.equal (result (QualifiedCancellableTaskBuilder.merges token)) 22 "let! and!"
 
         testCase "each 0.11.9 module open brings its builder or its extensions"
         <| fun () ->

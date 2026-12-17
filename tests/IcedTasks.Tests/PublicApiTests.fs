@@ -17,7 +17,11 @@ let private expectedLibraryTargetFramework =
 #if NET11_0_OR_GREATER
     "net11.0"
 #else
+#if NET10_0_OR_GREATER
+    "net10.0"
+#else
     "net9.0"
+#endif
 #endif
 #endif
 #endif
@@ -27,6 +31,7 @@ let private libraryTargetFramework () =
     | [| :? TargetFrameworkAttribute as attribute |] ->
         match attribute.FrameworkName with
         | ".NETCoreApp,Version=v11.0" -> "net11.0"
+        | ".NETCoreApp,Version=v10.0" -> "net10.0"
         | ".NETCoreApp,Version=v9.0" -> "net9.0"
         | ".NETStandard,Version=v2.1" -> "netstandard2.1"
         | ".NETStandard,Version=v2.0" -> "netstandard2.0"
@@ -34,9 +39,10 @@ let private libraryTargetFramework () =
             failwith $"No 0.11.9 API baseline exists for the IcedTasks build that targets {other}."
     | _ -> failwith "The IcedTasks assembly has no TargetFrameworkAttribute."
 
-// IcedTasks 0.11.9 has no net11.0 build, so a net11.0 consumer of 0.11.9 used the net9.0 build.
+// IcedTasks 0.11.9 has no net10.0 or net11.0 build, so such a consumer of 0.11.9 used the net9.0 build.
 let private baselineTargetFramework targetFramework =
     match targetFramework with
+    | "net10.0"
     | "net11.0" -> "net9.0"
     | other -> other
 

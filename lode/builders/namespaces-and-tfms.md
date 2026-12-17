@@ -40,7 +40,7 @@ These namespaces are not opened by `open IcedTasks`:
 
 - `IcedTasks.Polyfill.Task` (`Task.fs`) - shadows FSharp.Core `task` and `backgroundTask`.
 - `IcedTasks.Polyfill.Async` (`AsyncEx.fs`) - defines `let async = asyncEx` and shadows FSharp.Core `async`.
-- `IcedTasks.Polyfill.RuntimeTask` (`RuntimeTask.fs`, `RuntimeCancellableTask.fs`) - runtime-async `task`, `backgroundTask`, `valueTask`, cold, and cancellable builders ([runtime-task.md](runtime-task.md)). Empty before `net11.0`. Two files share this namespace, so that one `open` gives all eight builders. Both files `open IcedTasks` for the `Nullness.fs` and `TaskLike.fs` types.
+- `IcedTasks.Polyfill.RuntimeTask` (`RuntimeTask.fs`, `RuntimeCancellableTask.fs`) - runtime-async `task`, `backgroundTask`, `valueTask`, cold, and cancellable builders ([runtime-task.md](runtime-task.md)). Empty before `net11.0`. Two files share this namespace, so that one `open` gives all nine builders. Both files `open IcedTasks` for the `Nullness.fs` and `TaskLike.fs` types.
 
 `open IcedTasks` adds `Bind` and `ReturnFrom` overloads for `ColdTask` to the FSharp.Core `task` builder (`ColdTasks.AsyncExtensions`). With these overloads, a `task { do! f a b }` whose `f` has no type annotation fails with FS0041. 0.11.9 has the same behavior.
 
@@ -61,7 +61,7 @@ flowchart LR
 
 ## Target frameworks
 
-`IcedTasks.fsproj` targets `net11.0;net9.0;net6.0;netstandard2.1;netstandard2.0`.
+`IcedTasks.fsproj` targets `net11.0;net10.0;net9.0;net6.0;netstandard2.1;netstandard2.0`.
 
 | Item | Condition | Source |
 |---|---|---|
@@ -70,8 +70,10 @@ flowchart LR
 | FSharp.Core 9.0.300 | TFM compatible with `net9.0`, before `net11.0` | `IcedTasks.fsproj` |
 | FSharp.Core 6.0.4 | other TFMs | `IcedTasks.fsproj` |
 | `LangVersion` 9.0 and `Nullable` | `net9.0` | `Directory.Build.props` |
+| `LangVersion` 10.0 | `net10.0` | `Directory.Build.props` |
 | `LangVersion` `preview` | each `net11.0` inner build of a multi-target F# project, also the test projects | `Directory.Build.props` |
-| `Nullable` | library TFM compatible with `net11.0` | `IcedTasks.fsproj` |
+| `Nullable` | library TFM compatible with `net10.0` | `IcedTasks.fsproj` |
+| Tail calls in `tailCallCancellableTask` | `#if NET10_0_OR_GREATER` (state machine), `#if NET11_0_OR_GREATER` (runtime async) | `CancellableTaskTailCall.fs`, `CancellableTask.fs`, `RuntimeTailCall.fs`, see [tail calls](tail-calls.md) |
 | Runtime-async builders | `#if NET11_0_OR_GREATER` | `RuntimeTask.fs`, `RuntimeCancellableTask.fs` |
 | Pooling builders | `#if NET6_0_OR_GREATER` | `PoolingValueTask.fs`, `CancellablePoolingValueTask.fs` |
 | Nullness unions | `#if NULLABLE` | `Nullness.fs` |

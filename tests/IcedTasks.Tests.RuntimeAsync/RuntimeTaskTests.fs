@@ -1461,10 +1461,14 @@ module RuntimeTaskTests =
 
     type CountingValueTaskSource(value: int) =
         let mutable reads = 0
+        let mutable checks = 0
         member _.Reads = reads
+        member _.Checks = checks
 
         interface IValueTaskSource<int> with
-            member _.GetStatus(_) = ValueTaskSourceStatus.Succeeded
+            member _.GetStatus(_) =
+                checks <- checks + 1
+                ValueTaskSourceStatus.Succeeded
 
             member _.GetResult(_) =
                 reads <- reads + 1
@@ -1759,6 +1763,31 @@ module RuntimeTaskTests =
                         (messageOf result)
                         (Some "right-sync")
                         "A start exception comes before an await"
+                }
+
+            testCaseTask "The builders check a completed ValueTask only as often as a direct await"
+            <| fun () ->
+                task {
+                    let direct = CountingValueTaskSource 42
+                    let plain = CountingValueTaskSource 42
+                    let cancellable = CountingValueTaskSource 42
+                    let operation (source: CountingValueTaskSource) = ValueTask<int>(source, 0s)
+                    let reference = AsyncHelpers.Await(operation direct)
+
+                    let! first = task { return! operation plain }
+                    let work = cancellableTask { return! operation cancellable }
+                    let! second = work CancellationToken.None
+
+                    Expect.equal first reference "The plain task returns the result."
+                    Expect.equal second reference "The cancellable task returns the result."
+
+                    for source in
+                        [
+                            plain
+                            cancellable
+                        ] do
+                        Expect.equal source.Reads 1 "The builder consumes the result once."
+                        Expect.equal source.Checks direct.Checks "The builder adds no status check."
                 }
 
             testCaseTask "and! does not read the right result before the left operand completes"

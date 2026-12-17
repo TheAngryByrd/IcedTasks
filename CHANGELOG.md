@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- [Add `tailCallCancellableTask` for stack-safe tail recursion on .NET 10 and later with F# 10 or later. The runtime-async builder is available on .NET 11. Use the new builder for every recursive step. Existing `cancellableTask` expressions continue to await their callees](https://github.com/TheAngryByrd/IcedTasks/pull/90) - Credits @TheAngryByrd
+
 ## [0.12.0-beta002] - 2026-11-23
 
 ### Changed

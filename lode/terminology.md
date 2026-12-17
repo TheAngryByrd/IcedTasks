@@ -50,3 +50,7 @@ flowchart TD
 ```
 
 Related: [builder catalog](builders/builder-catalog.md), [summary](summary.md).
+- tail call - a `return!` in tail position where both steps use `tailCallCancellableTask`. F# 10 calls `ReturnFromFinal` for it.
+- hand-over - a tail call that transfers responsibility for the result to the next step.
+- promise - the method builder for the result of a chain. The state-machine caller shares its builder if it ran synchronously. A suspended caller awaits a separate promise. Only the last step supplies the result.
+- depth limit - `CancellableTaskTailCallDepth.Bind`, the number of tail calls in a row that await before the chain hands over (default 64).

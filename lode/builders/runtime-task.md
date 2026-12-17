@@ -1,11 +1,11 @@
 # Runtime-async task builders
 
-The namespace `IcedTasks.Polyfill.RuntimeTask` has eight builders that the .NET runtime suspends. They use no resumable code and no state machine. Both files contain code only for `net11.0` (`#if NET11_0_OR_GREATER`). Human docs: `docsSrc/Explanations/Runtime-async-task-builders.md` and `docsSrc/How-To-Guides/Use-runtime-async-task-builders.md`.
+The namespace `IcedTasks.Polyfill.RuntimeTask` has nine builders that the .NET runtime suspends. They use no resumable code and no state machine. Both files contain code only for `net11.0` (`#if NET11_0_OR_GREATER`). Human docs: `docsSrc/Explanations/Runtime-async-task-builders.md` and `docsSrc/How-To-Guides/Use-runtime-async-task-builders.md`.
 
 | File | Base | Builders |
 |---|---|---|
 | `RuntimeTask.fs` | `RuntimeTaskBuilderBase` (body is `'T`) | `task`, `backgroundTask`, `valueTask`, `coldTask`, `backgroundColdTask` |
-| `RuntimeCancellableTask.fs` | `RuntimeCancellableTaskBuilderBase` (body is `CancellationToken -> 'T`) | `cancellableTask`, `backgroundCancellableTask`, `cancellableValueTask` |
+| `RuntimeCancellableTask.fs` | `RuntimeCancellableTaskBuilderBase` (body is `CancellationToken -> 'T`) | `cancellableTask`, `tailCallCancellableTask`, `backgroundCancellableTask`, `cancellableValueTask` |
 
 ## Shape
 
@@ -13,7 +13,7 @@ The namespace `IcedTasks.Polyfill.RuntimeTask` has eight builders that the .NET 
 |---|---|---|
 | `Return`, `Zero` | `value`, `()` | `fun _ -> value`, `fun _ -> ()` |
 | Bound value | `Started<'T>` (`unit -> 'T`, awaits) | `Started<'T>` for hot values, `WithToken<'Awaiter>` (`CancellationToken -> 'Awaiter`, starts and returns the awaiter) for token-dependent and cold values |
-| `Run` | `__runtimeAsyncReturn (code ())`, or `fun () -> ...` for cold | `fun ct -> if ct.IsCancellationRequested then Task.FromCanceled ct else __runtimeAsyncReturn (code ct)` |
+| `Run` | `__runtimeAsyncReturn (code ())`, or `fun () -> ...` for cold | `fun ct -> if ct.IsCancellationRequested then Task.FromCanceled ct else __runtimeAsyncReturn (code ct)`. `tailCallCancellableTask` puts the token check and its tail-call code inside one `__runtimeAsyncReturn` block, see [tail calls](tail-calls.md) |
 | Suspension | `AsyncHelpers.Await` for `Task`/`ValueTask`, `UnsafeAwaitAwaiter` for other awaiters | `AsyncHelpers.Await` for hot `Task`/`ValueTask`, `UnsafeAwaitAwaiter` for the awaiter of a `WithToken` source and other awaiters |
 
 ```fsharp
