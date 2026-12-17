@@ -505,6 +505,7 @@ module RuntimeCancellableTasks =
     /// <remarks>
     /// Each call runs the computation again with the token that the caller gives.
     /// If the token is cancelled at the call, the task is cancelled and the computation does not run.
+    /// A derived builder awaits each callee. Use the built-in <c>tailCallCancellableTask</c> for deep recursion.
     /// </remarks>
     type RuntimeTailCallCancellableTaskBuilder() =
         inherit RuntimeCancellableTaskBuilderBase()

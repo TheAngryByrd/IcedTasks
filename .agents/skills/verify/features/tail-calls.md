@@ -12,11 +12,13 @@ Write a recursive `tailCallCancellableTask` with a final `return!` of another un
 
 Run the [consumer checks](../SKILL.md). In the TRX, check the million-level recursion tests on a 1 MB stack and the 10,000-level asynchronous loop. Check both flow groups. An inline continuation with stack space must start its callee before the code that resumes it returns.
 
-Check mutual recursion and reentry through another chain in child processes. The maximum depth setting must leave the stack guard effective. Check that the hand-over callback sees the synchronization context and flow suppression of the step.
+Check direct, dynamic and mutual recursion in child processes. Use a child process for reentry through another chain. The maximum depth setting must leave the stack guard effective. Check that the hand-over callback sees the synchronization context and flow suppression of the step.
 
 ## Gotchas
 
 Check all four suspended step cases. They run in child processes with the depth limit at zero. A completed task must release saved locals even while the caller holds the task. The debugger must release the middle task while the last step is pending. After success, failure and cancellation, the set of active task IDs must match the initial set. The tracking probes use private fields of the runtime. If the fields change, inspect the runtime and update the probes. See the [cleanup model](../../tail-call-cleanup/SKILL.md).
+
+On .NET 11, check a call from each tail-call builder to the other. The callee must start before the context restore callback. Check that a derived state-machine builder runs cleanup once after the callee finishes in both compiled and dynamic code. A subclass that inherits `Run` must start its callee at depth zero.
 
 Check that a derived runtime-async builder with a custom `Run` returns 37 and leaves the thread slot empty.
 

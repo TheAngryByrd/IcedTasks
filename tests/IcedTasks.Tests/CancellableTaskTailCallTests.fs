@@ -501,7 +501,7 @@ module CancellableTaskTailCallTests =
                 ExecutionContext.RestoreFlow()
 
     let private checkCallbackOrder depth =
-        let observe tail =
+        let observe tail (makeLast: (unit -> bool) -> CancellableTask<bool>) =
             let mutable restored = false
 
             let marker =
@@ -514,7 +514,7 @@ module CancellableTaskTailCallTests =
                         restored <- true
                 )
 
-            let last = tailCallCancellableTask { return restored }
+            let last = makeLast (fun () -> restored)
 
             let step =
                 tailCallCancellableTask {
@@ -529,8 +529,27 @@ module CancellableTaskTailCallTests =
 
             resultOf (chain depth -1 ignore step CancellationToken.None)
 
-        Expect.isTrue (observe true) "The loop starts the callee after the callback"
-        Expect.isFalse (observe false) "A normal bind starts the callee before the callback"
+        let same read =
+            tailCallCancellableTask { return read () }
+
+        Expect.isTrue (observe true same) "The loop starts the callee after the callback"
+        Expect.isFalse (observe false same) "A normal bind starts the callee before the callback"
+
+#if NET11_0_OR_GREATER
+        let other read =
+#if TEST_RUNTIME_ASYNC
+            IcedTasks.CancellableTasks.CancellableTaskBuilder.tailCallCancellableTask {
+                return read ()
+            }
+#else
+            IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks.tailCallCancellableTask {
+                return read ()
+            }
+#endif
+        Expect.isFalse
+            (observe true other)
+            "A call across builders starts the callee before the callback"
+#endif
 
 #if !TEST_RUNTIME_ASYNC
     let private gatedStep dynamic (gate: Task<int>) (target: obj) (last: CancellableTask<int>) =
@@ -650,6 +669,29 @@ module CancellableTaskTailCallTests =
 
         match name with
 #if !TEST_RUNTIME_ASYNC
+        | "dynamic" ->
+            let rec dynamic (bottom: unit -> int) (n: int) : CancellableTask<int> =
+                if n = 0 then
+                    tailCallCancellableTask { return bottom () }
+                else
+                    TailCallCancellableTaskBuilder.RunDynamic(
+                        tailCallCancellableTask.Delay(fun () ->
+                            tailCallCancellableTask.ReturnFromFinal(
+                                tailCallCancellableTask.Source(dynamic bottom (n - 1))
+                            )
+                        )
+                    )
+
+            requireBoundedStack (fun n ->
+                resultOf (dynamic (fun () -> StackTrace().FrameCount) n CancellationToken.None)
+            )
+
+            let result =
+                onThread
+                    smallStack
+                    (fun () -> resultOf (dynamic (fun () -> 7) 1_000_000 CancellationToken.None))
+
+            Expect.equal result 7 "The result of the last step"
         | "caller" -> checkCallerCleanup false
         | "dynamic-caller" -> checkCallerCleanup true
         | "tracking" -> checkTrackedSteps false
@@ -677,6 +719,11 @@ module CancellableTaskTailCallTests =
         | "flowing" -> onThread smallStack (fun () -> checkCallbackFlow false)
         | "foreign" -> onThread smallStack checkForeignResume
         | "guard" -> onThread smallStack checkStackGuard
+        | "sum" ->
+            let sum =
+                onThread smallStack (fun () -> resultOf (sumTo 0L 1_000_000 CancellationToken.None))
+
+            Expect.equal sum 500000500000L "The sum of 1 to 1,000,000"
         | "mutual" ->
             let even =
                 onThread smallStack (fun () -> resultOf (isEven 1_000_001 CancellationToken.None))
@@ -841,14 +888,7 @@ module CancellableTaskTailCallTests =
             testCase "A synchronous tail recursion of 1,000,000 levels completes on a 1 MB stack"
             <| fun () ->
                 requireLimitBetween 0 1000
-                requireBoundedStack staticFrames
-
-                let sum =
-                    onThread
-                        smallStack
-                        (fun () -> resultOf (sumTo 0L 1_000_000 CancellationToken.None))
-
-                Expect.equal sum 500000500000L "The sum of 1 to 1,000,000"
+                checkProbe "sum" CancellableTaskTailCallDepth.Bind
 
             testCase "A mutual tail recursion of 1,000,001 levels completes on a 1 MB stack"
             <| fun () ->
@@ -2525,8 +2565,124 @@ module CancellableTaskTailCallTests =
 
         WeakReference(source)
 
+    type private InheritedBuilder() =
+        inherit TailCallCancellableTaskBuilder()
+
+    type private CleanupBuilder(cleanup: unit -> unit) =
+        inherit TailCallCancellableTaskBuilder()
+
+        member _.Cleanup() = cleanup ()
+
+        [<NoDynamicInvocation>]
+        member inline this.Run(code: CancellableTaskBaseCode<'T, 'T, TailCallMethodBuilder<'T>>) =
+            tailCallCancellableTask.Run(this.TryFinally(code, fun () -> this.Cleanup()))
+
+    let private checkDerivedCleanup dynamic depth =
+        let check (callee: Task<int>) verify =
+            let mutable calls = 0
+            let builder = CleanupBuilder(fun () -> calls <- calls + 1)
+            let leaf = tailCallCancellableTask { return! callee }
+
+            let step =
+                if dynamic then
+                    TailCallCancellableTaskBuilder.RunDynamic(
+                        builder.TryFinally(
+                            builder.Delay(fun () -> builder.ReturnFromFinal(builder.Source leaf)),
+                            builder.Cleanup
+                        )
+                    )
+                else
+                    builder { return! leaf }
+
+            let work = chain depth -1 ignore step CancellationToken.None
+
+            let early =
+                not callee.IsCompleted
+                && calls <> 0
+
+            verify work
+            Expect.isFalse early "Cleanup waits for the callee."
+            Expect.equal calls 1 "The derived builder runs cleanup once."
+
+        let gate =
+            TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        check
+            gate.Task
+            (fun work ->
+                gate.SetResult 42
+                Expect.equal (resultOf work) 42 "The result comes from the callee."
+            )
+
+        check
+            (Task.FromResult 37)
+            (fun work -> Expect.equal (resultOf work) 37 "A completed callee supplies its result.")
+
+        let failure = InvalidOperationException()
+
+        check
+            (Task.FromException<int> failure)
+            (fun work ->
+                Expect.isTrue
+                    (Object.ReferenceEquals(failure, exceptionOf work))
+                    "The original failure propagates."
+            )
+
+        let token = CancellationToken(true)
+
+        check
+            (Task.FromCanceled<int> token)
+            (fun work ->
+                let error = exceptionOf work :?> OperationCanceledException
+                Expect.isTrue work.IsCanceled "The chain is cancelled."
+                Expect.equal error.CancellationToken token "The cancellation token propagates."
+            )
+
     let private stateMachineTests =
         testList "State machine" [
+            testCase "A derived builder with inherited Run starts its callee at depth zero"
+            <| fun () ->
+                let builder: TailCallCancellableTaskBuilder = InheritedBuilder()
+
+                let callee =
+                    { new TailCallableCancellableTask<int>() with
+                        override _.InvokeAtDepth(_, depth) = Task.FromResult depth
+
+                        override _.StartTailCall(_, promise) =
+                            let mutable result = promise
+                            result.SetResult -1
+                    }
+
+                let work = builder { return! (unbox<CancellableTask<int>> (box callee)) }
+
+                Expect.equal
+                    (resultOf (work CancellationToken.None))
+                    0
+                    "An ordinary await starts a new chain."
+
+
+            testCase "A derived builder runs cleanup after its tail callee"
+            <| fun () ->
+                let depth = beyondLimit ()
+
+                checkDerivedCleanup
+                    false
+                    (CancellableTaskTailCallDepth.Bind
+                     - 1)
+
+                checkDerivedCleanup false depth
+
+            testCase "A dynamic derived builder runs cleanup after its tail callee"
+            <| fun () ->
+                let depth = beyondLimit ()
+
+                checkDerivedCleanup
+                    true
+                    (CancellableTaskTailCallDepth.Bind
+                     - 1)
+
+                checkDerivedCleanup true depth
+
             for name in
                 [
                     "caller"
@@ -2541,30 +2697,7 @@ module CancellableTaskTailCallTests =
             <| fun () ->
                 requireLimitBetween 0 1000
 
-                let rec dynamic (bottom: unit -> int) (n: int) : CancellableTask<int> =
-                    if n = 0 then
-                        tailCallCancellableTask { return bottom () }
-                    else
-                        TailCallCancellableTaskBuilder.RunDynamic(
-                            tailCallCancellableTask.Delay(fun () ->
-                                tailCallCancellableTask.ReturnFromFinal(
-                                    tailCallCancellableTask.Source(dynamic bottom (n - 1))
-                                )
-                            )
-                        )
-
-                requireBoundedStack (fun n ->
-                    resultOf (dynamic (fun () -> StackTrace().FrameCount) n CancellationToken.None)
-                )
-
-                let result =
-                    onThread
-                        smallStack
-                        (fun () ->
-                            resultOf (dynamic (fun () -> 7) 1_000_000 CancellationToken.None)
-                        )
-
-                Expect.equal result 7 "The result of the last step"
+                checkProbe "dynamic" CancellableTaskTailCallDepth.Bind
 
             testCase "The loop does not keep the token of a finished chain"
             <| fun () ->

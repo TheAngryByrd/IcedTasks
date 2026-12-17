@@ -222,6 +222,8 @@ module CancellableTasks =
 
 #if NET10_0_OR_GREATER
     /// <summary>Builds cancellable tasks that can hand over a tail call to another step.</summary>
+    /// <remarks>A derived builder awaits each callee so that its <c>Run</c> method can finish cleanup.
+    /// Use the built-in <c>tailCallCancellableTask</c> for deep recursion.</remarks>
     type TailCallCancellableTaskBuilder() =
 
         inherit CancellableTaskBuilderBase()
@@ -498,19 +500,23 @@ module CancellableTasks =
     // Same module as the type, so the compiler adds these members to the type: callers need no extra open.
     type TailCallCancellableTaskBuilder with
         /// <summary>Continues a tail <c>return!</c> of a CancellableTask in place when the callee
-        /// comes from <c>tailCallCancellableTask</c>. Other callees are awaited, as <c>ReturnFrom</c> does.</summary>
+        /// comes from <c>tailCallCancellableTask</c>. A derived builder always awaits the callee.</summary>
         /// <remarks>F# 10 calls this member for a <c>return!</c> in a tail position.
         /// If the first caller suspended, it awaits the chain so the runtime can release its saved state.</remarks>
         member inline this.ReturnFromFinal
             (source: CancellableTaskSource<'T>)
             : CancellableTaskBaseCode<'T, 'T, TailCallMethodBuilder<'T>> =
             CancellableTaskBaseCode<'T, 'T, TailCallMethodBuilder<'T>>(fun sm ->
+                let builtIn =
+                    Type.op_Equality (this.GetType(), typeof<TailCallCancellableTaskBuilder>)
+
                 match box source.CancellableTask with
                 | :? TailCallableCancellableTask<'T> as callee when
-                    sm.Data.MethodBuilder.IsTailCall
-                    || sm.Data.MethodBuilder.TailDepth
-                       >= CancellableTaskTailCallDepth.Bind
-                    || not (CancellableTaskTailCallDepth.HasStackRoom())
+                    builtIn
+                    && (sm.Data.MethodBuilder.IsTailCall
+                        || sm.Data.MethodBuilder.TailDepth
+                           >= CancellableTaskTailCallDepth.Bind
+                        || not (CancellableTaskTailCallDepth.HasStackRoom()))
                     ->
                     if
                         not sm.Data.MethodBuilder.IsTailCall
@@ -551,7 +557,7 @@ module CancellableTasks =
                             MethodBuilder.SetResult(&sm.Data.MethodBuilder.Inner, sm.Data.Result)
 
                         false
-                | :? TailCallableCancellableTask<'T> as callee ->
+                | :? TailCallableCancellableTask<'T> as callee when builtIn ->
                     let depth =
                         sm.Data.MethodBuilder.TailDepth
                         + 1

@@ -17,8 +17,10 @@ A tail `return!` of a `tailCallCancellableTask` value is a tail call in the `net
 
 ```mermaid
 flowchart TD
-    rff["ReturnFromFinal(source)"] --> isCt{"callee is a tailCallCancellableTask from Run?"}
-    isCt -- no --> bind["await, as ReturnFrom"]
+    rff["ReturnFromFinal(source)"] --> exact{"Built-in state-machine builder?"}
+    exact -- no --> bind["await, as ReturnFrom"]
+    exact -- yes --> isCt{"callee is a state-machine tailCallCancellableTask from Run?"}
+    isCt -- no --> bind
     isCt -- yes --> cond{"already handed over, or TailDepth >= Bind, or stack low?"}
     cond -- no --> deeper["InvokeAtDepth(ct, depth + 1), await (frame kept)"]
     cond -- yes --> first{"First hand-over after suspension?"}
@@ -46,7 +48,8 @@ task.ConfigureAwait(false).GetAwaiter()
 - The loop clears `Next` before it applies the pending flow. An `AsyncLocal` callback can start another chain during that call.
 - `TailCallFlow.Capture` captures the execution context without changing flow. Public `Capture` returns null under suppression. Only this path binds the internal .NET `CaptureForRestore` method by reflection. If it is absent, fail with `PlatformNotSupportedException`. Never enable flow for the restore. An `AsyncLocal` callback can queue work before the loop can suppress flow again. `Apply` sets the synchronization context before it restores the execution context. The loop restores its entry context on exit.
 - `CancellableTaskTailCallDepth.Bind` is read one time: `AppContext` `IcedTasks.CancellableTask.TailCallBindDepth`, then the environment variable `IcedTasks__CancellableTask__TailCallBindDepth`, then 64. An incorrect value gives 64.
-- Runtime async: a derived builder can supply its own `Run` that does not read the slot. It awaits the callee directly. On the built-in builder, `ReturnFromFinal` writes `RuntimeTailCallState.Current.Next`, and `Run` reads it in the same synchronous part of the same method. `Run` reads `RuntimeTailCallState.Current` again after the body, because the body can continue on another thread.
+- Both implementations check the actual builder type in `ReturnFromFinal`. A subclass awaits each callee. A custom `Run` can wrap the step in `TryFinally`. A state-machine hand-over returns `false` without scheduling a resumption, so that wrapper would never run its cleanup. A custom runtime-async `Run` can omit the slot read. Use the built-in builder for recursion and put cleanup around the loop.
+- Runtime async: on the built-in builder, `ReturnFromFinal` writes `RuntimeTailCallState.Current.Next`, and `Run` reads it in the same synchronous part of the same method. `Run` reads `RuntimeTailCallState.Current` again after the body, because the body can continue on another thread.
 - Runtime async: a caller sets `Owner` to the callable whose `Body` it calls, with `Depth`, or with `Driver` and `Step`. A body reads `Depth`, `Driver`, and `Step` only when `Owner` is its own callable, then clears `Owner`, `Depth`, `Driver`, `Step`, and `Next`. So a body that is not from `Run` (an adapter) or a nested body cannot take the driver of another body, and a `ReturnFromFinal` outside `Run` leaves nothing for a body that ends without a suspension. The caller clears `Owner` and `Depth` (short path) or `Owner`, `Driver`, and `Step` (`CallStep`) in a `finally` after the `Body` call, because a body that is not from `Run` does not clear them, and it can throw.
 - Runtime async: `BindOrDrive` returns the task in a one-field value tuple. This prevents the .NET 11 runtime from adding `TransparentAwait` and helper frames for each bound call in Release. A pre-cancelled call through `Invoke` or `CallStep` returns `Task.FromCanceled` before it enters `Body`.
 - Runtime async: `RuntimeTailCallDriver` owns an `AsyncTaskMethodBuilder<'T>` promise and an `int64` step counter. Each call of `Body` has a driver, step number and frame in `RuntimeTailCallLoop` on that thread.
@@ -80,8 +83,8 @@ F# copies builder code into the consumer. Preserve these meanings for binaries t
 
 ## Tests
 
-`tests/IcedTasks.Tests/CancellableTaskTailCallTests.fs` runs in `IcedTasks.Tests` (state machine, net10.0 and net11.0) and in `IcedTasks.Tests.RuntimeAsync` (`TEST_RUNTIME_ASYNC`). The tests that call `requireBoundedStack` first compare frame counts at depths 1000 and 5000 on a 64 MB stack. They stop the deep run if the count grows by 100 or more. A decrease in frame count does not indicate stack growth. The mutual recursion, inline resumption, foreign chain, stack guard and pending `backgroundCancellableTask` tests each run on a 1 MB stack in a child process. Each depth setting test starts a fresh process because the builder caches the limit.
+`tests/IcedTasks.Tests/CancellableTaskTailCallTests.fs` runs in `IcedTasks.Tests` (state machine, net10.0 and net11.0) and in `IcedTasks.Tests.RuntimeAsync` (`TEST_RUNTIME_ASYNC`). The tests that call `requireBoundedStack` first compare frame counts at depths 1000 and 5000 on a 64 MB stack. They stop the deep run if the count grows by 100 or more. A decrease in frame count does not indicate stack growth. The million-call static, dynamic and mutual recursion tests each run in a child process on a 1 MB stack. The inline resumption, foreign chain, stack guard and pending `backgroundCancellableTask` tests each run on a 1 MB stack in a child process. Each depth setting test starts a fresh process because the builder caches the limit.
 
-`checkCallbackOrder` detects synchronous hand-over at depth zero and above the default limit. Context restoration can run an `AsyncLocal` callback before the loop starts the callee. A `let!` followed by `return` starts the callee first and keeps the caller alive.
+`checkCallbackOrder` detects synchronous hand-over at depth zero and above the default limit. Context restoration can run an `AsyncLocal` callback before the loop starts the callee. A `let!` followed by `return` starts the callee first and keeps the caller alive. On .NET 11, both directions between the two builders must start the callee before the callback.
 
 Related: [run and start paths](run-and-start-paths.md), [runtime task](runtime-task.md), [cancellation flow](cancellation-flow.md), [namespaces and TFMs](namespaces-and-tfms.md).

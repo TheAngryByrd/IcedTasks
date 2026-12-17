@@ -14,7 +14,8 @@ Last checked code commit: `650f8c6be84cfb5d241614523033fb1f1d20dc02`.
 A completed caller must release its saved state. Only the last step can supply the result. A private task that stays pending can keep an entry in the debugger for each suspended step.
 
 - `FirstCall` chooses the promise. If the caller suspended, `LeaveCaller` and `ResumeCaller` represent its await, including a result that is already available.
-- `HandOver` and `LeaveMiddle` represent a driven step in `ReturnFromFinal`. Its callee can finish before or after the call returns.
+- `AwaitCallee` and `RunCleanup` represent a derived builder that wraps its step in `TryFinally`. The set `suspended` records prior suspension. A pending callee also causes its derived caller to suspend. The callee must finish before cleanup. The caller must not get the result until cleanup finishes. The model tracks the chain promise. It does not model separate observers of the callee task.
+- `HandOver` and `LeaveMiddle` represent a built-in driven step in `ReturnFromFinal`. Its callee can finish before or after the call returns.
 - `FinishPrivate` and `Publish` represent both exits from `MoveNext` in each builder path. `tracked` contains only private tasks that the debugger can still see.
 
 ## Run
@@ -32,10 +33,12 @@ try {
 }
 ```
 
-Expect 384 distinct states and no errors. In the temporary config replace `"none"` with one value at a time. Use `/statechart` to read each result.
+Expect 660 distinct states and no errors. In the temporary config replace `"none"` with one value at a time. Use `/statechart` to read each result.
 
 | Break | Expected violation | Cause |
 | --- | --- | --- |
+| `await` | `PrivateReleased` | A derived step first suspends on its callee and does not complete its private task. |
+| `derived` | `CleanupBeforeResult` | A derived step hands over and skips its cleanup. |
 | `share` | `CallerReleased` | A suspended caller leaves before the last step completes its task. |
 | `middle` | `PrivateReleased` | The middle step hands over without completing its private task. |
 | `last`, `failure` | `PrivateReleased` | The final step skips cleanup on all exits or on an exceptional exit. |

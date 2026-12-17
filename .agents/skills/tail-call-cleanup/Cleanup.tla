@@ -1,10 +1,11 @@
 ------------------------- MODULE Cleanup -------------------------
 EXTENDS Naturals
 CONSTANT Break
-VARIABLES suspended, outcome, owner, caller, middle, last, tracked, promise, result
-vars == <<suspended, outcome, owner, caller, middle, last, tracked, promise, result>>
+VARIABLES builder, suspended, outcome, owner, caller, middle, last, tracked, promise, result
+vars == <<builder, suspended, outcome, owner, caller, middle, last, tracked, promise, result>>
 
 Init ==
+    /\ builder \in {"builtIn", "derived"}
     /\ suspended \in SUBSET {"caller", "middle", "last"}
     /\ outcome \in {"value", "error", "cancelled"}
     /\ caller = "running" /\ middle = "idle" /\ last = "idle"
@@ -25,7 +26,22 @@ LeaveCaller ==
                  ELSE "done"
     /\ UNCHANGED <<suspended, outcome, owner, middle, last, tracked, promise, result>>
 
+AwaitCallee ==
+    /\ builder = "derived" /\ Break # "derived"
+    /\ middle = "running"
+    /\ middle' = "awaiting" /\ last' = "running"
+    /\ tracked' = IF "last" \in suspended THEN tracked \cup {"middle"} ELSE tracked
+    /\ UNCHANGED <<suspended, outcome, owner, caller, promise, result>>
+
+RunCleanup ==
+    /\ middle = "awaiting" /\ last = "publishing"
+    /\ middle' = "cleaned"
+    /\ tracked' = IF Break = "await" /\ "middle" \notin suspended
+                  THEN tracked ELSE tracked \ {"middle"}
+    /\ UNCHANGED <<suspended, outcome, owner, caller, last, promise, result>>
+
 HandOver ==
+    /\ (builder = "builtIn" \/ Break = "derived")
     /\ middle = "running"
     /\ middle' = "handed" /\ last' = "running"
     /\ tracked' = tracked \cup (suspended \cap {"last"})
@@ -47,6 +63,7 @@ FinishPrivate ==
     /\ UNCHANGED <<suspended, outcome, owner, caller, middle, promise, result>>
 
 Publish ==
+    /\ middle # "awaiting"
     /\ last = "publishing"
     /\ last' = "done" /\ promise' = outcome
     /\ result' = IF owner = "caller" THEN outcome ELSE result
@@ -57,14 +74,18 @@ ResumeCaller ==
     /\ caller' = "done" /\ result' = promise
     /\ UNCHANGED <<suspended, outcome, owner, middle, last, tracked, promise>>
 
-Done == last = "done" /\ middle = "done" /\ caller \in {"retained", "done"}
-Next == FirstCall \/ LeaveCaller \/ HandOver \/ LeaveMiddle \/ FinishPrivate
-        \/ Publish \/ ResumeCaller \/ (Done /\ UNCHANGED vars)
+Done == last = "done" /\ middle \in {"done", "cleaned"} /\ caller \in {"retained", "done"}
+Next ==
+    /\ UNCHANGED builder
+    /\ \/ FirstCall \/ LeaveCaller \/ HandOver \/ LeaveMiddle
+       \/ AwaitCallee \/ RunCleanup \/ FinishPrivate \/ Publish
+       \/ ResumeCaller \/ (Done /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
 CallerReleased == ~(caller = "retained" /\ result # "pending")
 PrivateReleased ==
-    /\ (middle = "done" => "middle" \notin tracked)
+    /\ (middle \in {"done", "cleaned"} => "middle" \notin tracked)
     /\ (last \in {"publishing", "done"} => "last" \notin tracked)
+CleanupBeforeResult == builder = "derived" /\ promise # "pending" => middle = "cleaned"
 OnlyLast == (promise # "pending" => last = "done")
             /\ (result # "pending" => promise = outcome /\ result = outcome)
             /\ (Done => result = outcome)

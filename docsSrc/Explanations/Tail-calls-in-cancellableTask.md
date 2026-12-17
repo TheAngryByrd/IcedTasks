@@ -41,6 +41,24 @@ A tail call occurs only when all of these conditions are true:
 
 If the caller or callee uses `cancellableTask`, the caller awaits the callee. In a mutual recursion, use `tailCallCancellableTask` in all functions in the cycle.
 
+## Add cleanup around a recursive loop
+
+Use the built-in `tailCallCancellableTask` for each recursive step. Put cleanup for the whole operation in an outer `cancellableTask`. After the loop starts, `cleanup` runs once on success, failure, or cancellation.
+
+```fsharp
+let runCountDown n (cleanup: unit -> unit) =
+    cancellableTask {
+        try
+            return! countDown n
+        finally
+            cleanup ()
+    }
+```
+
+If you need cleanup after each step, use a `while` loop with `try/finally` inside the loop.
+
+A subclass of `TailCallCancellableTaskBuilder` or `RuntimeTailCallCancellableTaskBuilder` awaits each callee. A custom `Run` can have cleanup that must run after the callee finishes. A hand-over would skip that cleanup. Deep recursion in a subclass can exhaust the stack, even if the subclass inherits `Run`.
+
 ## The depth limit
 
 A step that hands over its task does not await the callee. If the first state-machine caller has already suspended, it awaits the result of the chain. This lets the runtime release the saved local variables of that caller.
@@ -117,7 +135,6 @@ This call keeps the caller alive until the callee completes. If you use this pat
 
 ## Limits
 
-- A builder that inherits `RuntimeTailCallCancellableTaskBuilder` awaits its callee. Its `Run` method can use a different implementation. Use the built-in runtime-async `tailCallCancellableTask` for deep tail recursion.
 - A callee that the builder cannot recognize is awaited as before. Examples are a curried call such as `return! f n ct`, and a callee inside a wrapper such as `CancellableTask.map`. Write `return! f n` to make a tail call.
 - A `Task` or a `ValueTask` does not contain a tail-call step. The builder awaits it.
 - A step that resumes inline inside the code that made it suspend, for example at an awaiter that calls the continuation in `UnsafeOnCompleted`, starts one nested loop. A tail loop of such steps uses more stack at each step, until the stack is low. With little stack space, a step gives its callee back to its active loop. It can do this even when another chain on the same thread resumed the step. Its callee then starts after the code that resumed the step returns. The callee can then see the scheduler of the loop. Do not block that code on the chain result. The loop cannot start the callee until the code returns.
