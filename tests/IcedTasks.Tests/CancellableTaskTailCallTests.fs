@@ -679,6 +679,135 @@ module CancellableTaskTailCallTests =
         )
 #endif
 
+#if TEST_RUNTIME_ASYNC
+    let private checkAlternatingThreads cancel =
+        use source = new CancellationTokenSource()
+        use first = new BlockingCollection<Action>()
+        use second = new BlockingCollection<Action>()
+        use release = new ManualResetEventSlim()
+        let mutable lowCalls = 0
+        let mutable entered = 0
+        let mutable registrations = 0
+        let mutable workerArrived = 0
+        let context = SynchronizationContext()
+
+        let stopPumps () =
+            first.CompleteAdding()
+            second.CompleteAdding()
+
+        let onWorker () = Thread.CurrentThread.IsThreadPoolThread
+
+        let marker =
+            AsyncLocal<int>(fun change ->
+                if
+                    change.ThreadContextChanged
+                    && change.CurrentValue = 1
+                    && onWorker ()
+                    && Interlocked.CompareExchange(&workerArrived, 1, 0) = 0
+                then
+                    stopPumps ()
+
+                    release.Wait(deadline)
+                    |> ignore
+            )
+
+        let pump (queue: BlockingCollection<Action>) =
+            let mutable action = Unchecked.defaultof<Action>
+
+            if queue.TryTake(&action, deadline) then
+                action.Invoke()
+
+        let other =
+            Thread(ThreadStart(fun () -> pump second), smallStack, IsBackground = true)
+
+        let register (continuation: Action) =
+            let inbox, outbox =
+                if Thread.CurrentThread = other then
+                    second, first
+                else
+                    first, second
+
+            registrations <-
+                registrations
+                + 1
+
+            outbox.Add continuation
+            pump inbox
+
+        let rec loop n : CancellableTask<int> =
+            tailCallCancellableTask {
+                if onWorker () then
+                    entered <-
+                        entered
+                        + 1
+
+                    let! token = CancellableTask.getCancellationToken ()
+                    Expect.equal token source.Token "The worker has the chain token."
+                    Expect.equal marker.Value 1 "The worker has the context of the resumed step."
+
+                    Expect.isTrue
+                        (Object.ReferenceEquals(SynchronizationContext.Current, context))
+                        "The worker sees the synchronization context of the resumed step."
+
+                    return 456
+                else
+                    if not (CancellableTaskTailCallDepth.HasStackRoom()) then
+                        lowCalls <-
+                            lowCalls
+                            + 1
+
+                    if
+                        lowCalls
+                        >= 8
+                        || n >= 10000
+                    then
+                        stopPumps ()
+                        return -1
+                    else
+                        let! one = ForeignResume(register)
+                        marker.Value <- 1
+                        SynchronizationContext.SetSynchronizationContext context
+                        return! loop (n + one)
+            }
+
+        other.Start()
+
+        let work =
+            try
+                let task = onThread smallStack (fun () -> loop 0 source.Token)
+                Expect.isTrue (other.Join deadline) "The second pump unwinds."
+
+                Expect.isGreaterThan
+                    registrations
+                    2
+                    "The two pumps exchange callbacks before the worker runs."
+
+                Expect.equal
+                    (Volatile.Read(&workerArrived))
+                    1
+                    "The worker restored the flow before the pumps unwound."
+
+                Expect.isFalse
+                    task.IsCompleted
+                    "An old step cannot publish while the queued callee waits."
+
+                if cancel then
+                    source.Cancel()
+
+                task
+            finally
+                release.Set()
+
+        if cancel then
+            let error = exceptionOf work :?> OperationCanceledException
+            Expect.isTrue work.IsCanceled "Cancellation wins before the worker starts the callee."
+            Expect.equal error.CancellationToken source.Token "The original token propagates."
+            Expect.equal entered 0 "Cancellation prevents the callee from starting."
+        else
+            Expect.equal (resultOf work) 456 "The queued callee supplies the result."
+            Expect.equal entered 1 "The worker starts the callee once."
+#endif
+
     let runProbe name =
         AppContext.SetData(CancellableTaskTailCallDepth.SettingName, null)
 
@@ -711,6 +840,9 @@ module CancellableTaskTailCallTests =
         | "dynamic-caller" -> checkCallerCleanup true
         | "tracking" -> checkTrackedSteps false
         | "dynamic-tracking" -> checkTrackedSteps true
+#else
+        | "alternating" -> checkAlternatingThreads false
+        | "alternating-cancel" -> checkAlternatingThreads true
 #endif
         | "background" ->
             let gate = TaskCompletionSource<int>()
@@ -795,15 +927,15 @@ module CancellableTaskTailCallTests =
         let stdout = child.StandardOutput.ReadToEndAsync()
         let stderr = child.StandardError.ReadToEndAsync()
 
-        if not (child.WaitForExit(int deadline.TotalMilliseconds)) then
+        let finished = child.WaitForExit(int deadline.TotalMilliseconds)
+
+        if not finished then
             child.Kill(true)
-
             Expect.isTrue (child.WaitForExit(5000)) $"The {name} probe did not exit after Kill."
-
-            failtest $"The {name} probe did not finish in {deadline}."
 
         let output = resultOf stdout
         let errors = resultOf stderr
+        Expect.isTrue finished $"The {name} probe did not finish in {deadline}. {errors} {output}"
         Expect.equal child.ExitCode 0 $"The {name} probe failed. {errors} {output}"
 
     let private stackTests =
@@ -2363,6 +2495,12 @@ module CancellableTaskTailCallTests =
 
     let private runtimeTests =
         testList "Runtime async" [
+            testCase "Alternating threads give the last step a fresh stack"
+            <| fun () -> checkProbe "alternating" 0
+
+            testCase "Alternating threads can cancel the queued step"
+            <| fun () -> checkProbe "alternating-cancel" 0
+
             testCase
                 "A pre-cancelled invocation skips the body and returns a cancelled task with the same token"
             <| fun () ->

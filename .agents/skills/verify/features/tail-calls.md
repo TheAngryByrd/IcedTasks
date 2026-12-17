@@ -14,7 +14,7 @@ Compile a `net10.0` consumer with the first supported SDK and the current SDK. U
 
 Run the [consumer checks](../SKILL.md). In the TRX, check the million-level recursion tests on a 1 MB stack and the 10,000-level asynchronous loop. Check both flow groups. An inline continuation with stack space must start its callee before the code that resumes it returns.
 
-Check direct, dynamic and mutual recursion in child processes. Use a child process for reentry through another chain. The maximum depth setting must leave the stack guard effective. Check that the hand-over callback sees the synchronization context and flow suppression of the step.
+Check direct, dynamic and mutual recursion in child processes. Use a child process for reentry through another chain. The maximum depth setting must leave the stack guard effective. On .NET 11, run both alternating-thread probes. Each uses two 1 MB stacks. The old steps must unwind before the worker starts the callee. Check the pending result at that point, then test success and cancellation. Check that the hand-over callback sees the synchronization context and flow suppression of the step.
 
 ## Gotchas
 

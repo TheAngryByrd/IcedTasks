@@ -43,6 +43,10 @@ type internal RuntimeTailCallLoop(driver: obj, parent: RuntimeTailCallLoop | nul
     member val Handback: obj | null = null with get, set
     member val Flow = Unchecked.defaultof<TailCallFlow> with get, set
 
+    member this.GiveBack(next: RuntimeTailCallable<'T>) =
+        this.Flow <- TailCallFlow.Capture()
+        this.Handback <- box next
+
     member this.Owns(driver, step) =
         Object.ReferenceEquals(this.Driver, driver)
         && this.Step = step
@@ -143,18 +147,18 @@ type RuntimeTailCallState private () =
 
 /// <summary>Runs the steps of a tail-call chain with bounded stack use.</summary>
 /// <remarks>A synchronous step gives the next step back to the loop.
-/// A resumed step starts the callee on the thread and scheduler where it resumed.
-/// If stack space is low and the original loop still calls that step, the loop starts the callee after the step returns.
-/// Only the loop that started the last step completes the task of the chain.</remarks>
+/// A resumed step with enough stack space starts the callee where it resumed.
+/// With little stack space, the step gives the callee back to its loop on this thread if possible.
+/// Otherwise, a thread pool worker starts the callee with the flow state of the step.
+/// Only the latest step can publish a result. A queue or worker setup failure faults the chain.</remarks>
 [<Sealed>]
 type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
     let mutable promise = AsyncTaskMethodBuilder<'T>.Create()
 
-    // One loop at a time writes it, before it starts a step. Loops and continuations on other threads read it.
-    // A number must not repeat while the observer of an older step waits.
+    // A step number or queue reservation must not repeat while an earlier observer waits.
     let mutable started = 0L
 
-    /// Completes the chain with the outcome of step number `number`, if no later step started.
+    /// Completes the chain with the outcome of step number `number`, if no later step has started or reserved a number.
     member private this.Complete(step: Task<'T>, number: int64) =
         if Volatile.Read(&started) = number then
             match
@@ -210,35 +214,66 @@ type RuntimeTailCallDriver<'T> private (cancellationToken: CancellationToken) =
 
         entry.Apply()
 
+    member private this.Queue(next: RuntimeTailCallable<'T>, number: int64) =
+        let flow = TailCallFlow.Capture()
+
+        let reservation =
+            number
+            + 1L
+
+        // The old observer can run before the worker starts its first step.
+        Volatile.Write(&started, reservation)
+
+        let run _ =
+            try
+                let entry = TailCallFlow.Capture()
+
+                try
+                    flow.Apply()
+                    this.Loop next
+                finally
+                    entry.Apply()
+            with error ->
+                if Volatile.Read(&started) = reservation then
+                    promise.SetException error
+
+        try
+            let queued = ThreadPool.UnsafeQueueUserWorkItem(WaitCallback(run), null)
+
+            if not queued then
+                promise.SetException(
+                    InvalidOperationException("The thread pool rejected a tail call.")
+                )
+        with error ->
+            promise.SetException error
+
     /// <summary>Continues the chain with <paramref name="next"/>, the tail call of step <paramref name="step"/>.</summary>
     /// <remarks>Pass the same local variable to <c>EnterStep</c> and <c>HandOver</c>.
     /// The original frame returns the callee to its loop.
-    /// A continuation starts the callee where it resumed, unless the stack is low and the original loop can take the call.</remarks>
+    /// A continuation with little stack space uses the matching loop on this thread or queues the callee on the thread pool.</remarks>
     member this.HandOver(next: RuntimeTailCallable<'T>, step: byref<int64>) =
         let state = RuntimeTailCallState.Current
 
-        let mutable target = state.Active
         let number = step
 
-        match target with
-        | null -> ()
+        match state.Active with
         | loop when
-            loop.Owns(this, number)
-            && loop.Frame = RuntimeTailCallState.Frame(&step)
+            not (isNull loop)
+            && (nonNull loop).Owns(this, number)
+            && (nonNull loop).Frame = RuntimeTailCallState.Frame(&step)
             ->
-            ()
-        | _ when CancellableTaskTailCallDepth.HasStackRoom() -> target <- null
-        | _ ->
-            // A foreign driver can resume the step before its original loop returns.
+            (nonNull loop).GiveBack next
+        | _ when CancellableTaskTailCallDepth.HasStackRoom() -> this.Loop next
+        | active ->
+            let mutable target = active
+
             while not (isNull target)
                   && not ((nonNull target).Owns(this, number)) do
                 target <- (nonNull target).Parent
 
-        match target with
-        | null -> this.Loop next
-        | loop ->
-            loop.Flow <- TailCallFlow.Capture()
-            loop.Handback <- box next
+            match target with
+            | null -> this.Queue(next, number)
+            | loop -> loop.GiveBack next
 
     /// <summary>Binds the callee if the depth and stack permit it. Otherwise, starts a driver.</summary>
     static member BindOrDrive
