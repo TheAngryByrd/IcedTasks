@@ -7,7 +7,7 @@ description: Check task ownership and cleanup when changing the state-machine ta
 
 Use this check for `TailCallCancellableTaskBuilder.ReturnFromFinal`, `Run`, and `RunDynamic` in `src/IcedTasks/CancellableTask.fs`. Read the [hand-over rules](../../../lode/builders/tail-calls.md) first.
 
-Last checked code commit: `650f8c6be84cfb5d241614523033fb1f1d20dc02`.
+Last checked code commit: `d33a7fd93d5d9df73c84ceb20ce431ae5147c7cd`.
 
 ## What to check
 
