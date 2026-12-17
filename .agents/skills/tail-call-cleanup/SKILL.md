@@ -14,7 +14,7 @@ Last checked code commit: `d33a7fd93d5d9df73c84ceb20ce431ae5147c7cd`.
 A completed caller must release its saved state. Only the last step can supply the result. A private task that stays pending can keep an entry in the debugger for each suspended step.
 
 - `FirstCall` chooses the promise. If the caller suspended, `LeaveCaller` and `ResumeCaller` represent its await, including a result that is already available.
-- `AwaitCallee` and `RunCleanup` represent a derived builder that wraps its step in `TryFinally`. The set `suspended` records prior suspension. A pending callee also causes its derived caller to suspend. The callee must finish before cleanup. The caller must not get the result until cleanup finishes. The model tracks the chain promise. It does not model separate observers of the callee task.
+- `AwaitCallee` and `RunCleanup` represent a subclass with a `TryFinally` wrapper or a built-in step with one or two open scopes. `EnterScope` counts the scopes. `ExitScope` leaves one scope before disposal. Each disposal can suspend independently. `ResumeDisposal` must keep the count when disposal resumes. `ScopeBalance` compares the counter with the number of remaining scopes and checks eligibility after cleanup. The set `suspended` records prior suspension. A pending callee also causes its derived caller to suspend. The callee must finish before cleanup. The caller must not get the result until cleanup finishes. The model tracks the chain promise. It does not model separate observers of the callee task.
 - `HandOver` and `LeaveMiddle` represent a built-in driven step in `ReturnFromFinal`. Its callee can finish before or after the call returns.
 - `FinishPrivate` and `Publish` represent both exits from `MoveNext` in each builder path. `tracked` contains only private tasks that the debugger can still see.
 
@@ -33,11 +33,13 @@ try {
 }
 ```
 
-Expect 660 distinct states and no errors. In the temporary config replace `"none"` with one value at a time. Use `/statechart` to read each result.
+Expect 2700 distinct states and no errors. In the temporary config replace `"none"` with one value at a time. Use `/statechart` to read each result.
 
 | Break | Expected violation | Cause |
 | --- | --- | --- |
-| `await` | `PrivateReleased` | A derived step first suspends on its callee and does not complete its private task. |
+| `await`, `dispose` | `PrivateReleased` | A step first suspends on its callee or during disposal and does not complete its private task. |
+| `leak`, `double`, `resume` | `ScopeBalance` | An exit skips a decrement, decrements twice, or decrements again after suspension. |
+| `scope` | `CleanupBeforeResult` | A built-in step hands over while it still has a resource or an enumerator. |
 | `derived` | `CleanupBeforeResult` | A derived step hands over and skips its cleanup. |
 | `share` | `CallerReleased` | A suspended caller leaves before the last step completes its task. |
 | `middle` | `PrivateReleased` | The middle step hands over without completing its private task. |
@@ -47,9 +49,9 @@ Expect 660 distinct states and no errors. In the temporary config replace `"none
 
 ## A resumed step under a second chain
 
-For changes to `CancellableTaskTailCall.Call`, repeat the command with `Parent.tla` and `Parent.cfg`. The state-machine loop matches the task of the promise. The two loops have different promises, tokens and flow values. With enough stack space, the resumed step starts its callee. With little stack space, it gives the pending work to the matching parent. The other chain keeps its own work.
+For changes to `CancellableTaskTailCall.Call`, repeat the command with `Parent.tla` and `Parent.cfg`. The state-machine loop matches the task of the promise. Each loop has its own promise, token and flow value. With enough stack space, the resumed step starts its callee. With little stack space, it gives the pending work to the matching parent. The other chain keeps its own work.
 
-Expect six distinct states. Set `Break` to `"parent"`, `"token"` and `"flow"` in turn. Each change must violate `CorrectOwner`. The model covers a single intervening loop. Run the foreign chain probe for the stack check.
+Expect 24 distinct states. Set `Break` to `"parent"`, `"token"` and `"flow"` in turn. Each change must violate `CorrectOwner`. The model walks one to three intervening loops. The `parent` change stops the search after one parent. Run the foreign chain probe for the stack check.
 
 ## Scope
 

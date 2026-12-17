@@ -50,6 +50,42 @@ module CancellableTaskBase =
     and CancellableTaskBaseCode<'TOverall, 'T, 'Builder> =
         ResumableCode<CancellableTaskBaseStateMachineData<'TOverall, 'Builder>, 'T>
 
+#if NET10_0_OR_GREATER
+    // Older F# 10 compilers call ReturnFromFinal inside use, use! and for (dotnet/fsharp#19403).
+    let inline internal changeScopeDepth
+        (sm: byref<CancellableTaskBaseStateMachine<'T, 'Builder>>)
+        (delta: int)
+        =
+        if Type.op_Equality (typeof<'Builder>, typeof<TailCallMethodBuilder<'T>>) then
+            let builder =
+                &Unsafe.As<'Builder, TailCallMethodBuilder<'T>>(&sm.Data.MethodBuilder)
+
+            builder.ScopeDepth <-
+                builder.ScopeDepth
+                + delta
+
+    let inline internal usingResource
+        (
+            resource: #IDisposableNull,
+            binder: #IDisposableNull -> CancellableTaskBaseCode<'T, 'U, 'Builder>
+        ) : CancellableTaskBaseCode<'T, 'U, 'Builder> =
+        ResumableCode.TryFinally(
+            ResumableCode<_, _>(fun sm ->
+                changeScopeDepth &sm 1
+                (binder resource).Invoke(&sm)
+            ),
+            ResumableCode<_, _>(fun sm ->
+                changeScopeDepth &sm -1
+
+                if not (isNull (box resource)) then
+                    resource.Dispose()
+
+                true
+            )
+        )
+
+#endif
+
     /// <summary>
     /// Contains methods to build TaskLikes using the F# computation expression syntax
     /// </summary>
@@ -188,7 +224,21 @@ module CancellableTaskBase =
         member inline _.For
             (sequence: seq<'T>, body: 'T -> CancellableTaskBaseCode<'TOverall, unit, 'Builder>)
             : CancellableTaskBaseCode<'TOverall, unit, 'Builder> =
+#if NET10_0_OR_GREATER
+            usingResource (
+                sequence.GetEnumerator(),
+                fun e ->
+                    ResumableCode.While(
+                        (fun () ->
+                            __debugPoint "ForLoop.InOrToKeyword"
+                            e.MoveNext()
+                        ),
+                        ResumableCode<_, _>(fun sm -> (body e.Current).Invoke(&sm))
+                    )
+            )
+#else
             ResumableCode.For(sequence, body)
+#endif
 
 
     /// <exclude/>
@@ -587,7 +637,11 @@ module CancellableTaskBase =
                     resource: #IDisposableNull,
                     binder: #IDisposableNull -> CancellableTaskBaseCode<'TOverall, 'T, 'Builder>
                 ) =
+#if NET10_0_OR_GREATER
+                usingResource (resource, binder)
+#else
                 ResumableCode.Using(resource, binder)
+#endif
 
 
             /// <summary>Allows the computation expression to turn other types into other types</summary>
@@ -765,8 +819,18 @@ module CancellableTaskBase =
                     compensation: unit -> 'Awaitable
                 ) : CancellableTaskBaseCode<'TOverall, 'T, 'Builder> =
                 ResumableCode.TryFinallyAsync(
-                    computation,
+#if NET10_0_OR_GREATER
                     ResumableCode<_, _>(fun sm ->
+                        changeScopeDepth &sm 1
+                        computation.Invoke(&sm)
+                    ),
+#else
+                    computation,
+#endif
+                    ResumableCode<_, _>(fun sm ->
+#if NET10_0_OR_GREATER
+                        changeScopeDepth &sm -1
+#endif
                         x.BindNoCancellation((compensation ()), (x.Zero)).Invoke(&sm)
                     )
                 )

@@ -375,8 +375,7 @@ let tests =
             let token = CancellationToken.None
             let deadline = System.TimeSpan.FromSeconds 10.
 
-            let result (task: Task<int>) =
-                task.WaitAsync(deadline).GetAwaiter().GetResult()
+            let result = IcedTasks.Tests.TestHelpers.resultWithin deadline
 
             Expect.equal (result (QualifiedCancellableTaskBuilder.returns token)) 11 "return!"
             Expect.equal (result (QualifiedCancellableTaskBuilder.binds token)) 12 "let!"

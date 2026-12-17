@@ -228,12 +228,6 @@ module CancellableTasks =
 
         inherit CancellableTaskBuilderBase()
 
-        // This is the dynamic implementation - this is not used
-        // for statically compiled tasks.  An executor (resumptionFuncExecutor) is
-        // registered with the state machine, plus the initial resumption.
-        // The executor stays constant throughout the execution, it wraps each step
-        // of the execution in a try/with.  The resumption is changed at each step
-        // to represent the continuation of the computation.
         /// <summary>
         /// The entry point for the dynamic implementation of the corresponding operation. Do not use directly, only used when executing quotations that involve tasks or other reflective execution of F# code.
         /// </summary>
@@ -342,7 +336,6 @@ module CancellableTasks =
                     CancellableTask<'T>
                  >
                     (MoveNextMethodImpl<_>(fun sm ->
-                        //-- RESUMABLE CODE START
                         __resumeAt sm.ResumptionPoint
                         let mutable __stack_exn = null
 
@@ -369,7 +362,6 @@ module CancellableTasks =
                                     sm.Data.Result,
                                     exn
                                 )
-                    //-- RESUMABLE CODE END
                     ))
                     (SetStateMachineMethodImpl<_>(fun sm state ->
                         MethodBuilder.SetStateMachine(&sm.Data.MethodBuilder.Inner, state)
@@ -499,20 +491,27 @@ module CancellableTasks =
 
     // Same module as the type, so the compiler adds these members to the type: callers need no extra open.
     type TailCallCancellableTaskBuilder with
+        /// <summary>Delegates to the input computation.</summary>
+        member inline this.ReturnFrom(source: CancellableTaskSource<'T>) =
+            this.ReturnFrom(CancellableTaskSource.ToAwaiter(source.CancellableTask))
+
         /// <summary>Continues a tail <c>return!</c> of a CancellableTask in place when the callee
         /// comes from <c>tailCallCancellableTask</c>. A derived builder always awaits the callee.</summary>
         /// <remarks>F# 10 calls this member for a <c>return!</c> in a tail position.
+        /// The builder awaits the callee inside <c>use</c>, <c>use!</c> and <c>for</c> scopes,
+        /// even when an older compiler selects this method.
         /// If the first caller suspended, it awaits the chain so the runtime can release its saved state.</remarks>
         member inline this.ReturnFromFinal
             (source: CancellableTaskSource<'T>)
             : CancellableTaskBaseCode<'T, 'T, TailCallMethodBuilder<'T>> =
             CancellableTaskBaseCode<'T, 'T, TailCallMethodBuilder<'T>>(fun sm ->
-                let builtIn =
-                    Type.op_Equality (this.GetType(), typeof<TailCallCancellableTaskBuilder>)
+                let eligible =
+                    sm.Data.MethodBuilder.ScopeDepth = 0
+                    && Type.op_Equality (this.GetType(), typeof<TailCallCancellableTaskBuilder>)
 
                 match box source.CancellableTask with
                 | :? TailCallableCancellableTask<'T> as callee when
-                    builtIn
+                    eligible
                     && (sm.Data.MethodBuilder.IsTailCall
                         || sm.Data.MethodBuilder.TailDepth
                            >= CancellableTaskTailCallDepth.Bind
@@ -550,14 +549,14 @@ module CancellableTasks =
                                 <> 0
                             )
 
-                        if
-                            sm.ResumptionPoint
-                            <> 0
-                        then
-                            MethodBuilder.SetResult(&sm.Data.MethodBuilder.Inner, sm.Data.Result)
+                        TailCallMethodBuilder.ReleaseSuspended(
+                            &sm.Data.MethodBuilder,
+                            sm.ResumptionPoint,
+                            sm.Data.Result
+                        )
 
                         false
-                | :? TailCallableCancellableTask<'T> as callee when builtIn ->
+                | :? TailCallableCancellableTask<'T> as callee when eligible ->
                     let depth =
                         sm.Data.MethodBuilder.TailDepth
                         + 1
@@ -567,10 +566,7 @@ module CancellableTasks =
                             Awaitable.GetTaskAwaiter(callee.InvokeAtDepth(ct, depth))
                         )
                         .Invoke(&sm)
-                | _ ->
-                    this
-                        .ReturnFrom(CancellableTaskSource.ToAwaiter(source.CancellableTask))
-                        .Invoke(&sm)
+                | _ -> this.ReturnFrom(source).Invoke(&sm)
             )
 
         /// <summary>Delegates to the input computation. F# 10 calls this member for a tail <c>return!</c>.</summary>
@@ -583,10 +579,6 @@ module CancellableTasks =
         /// <summary>Delegates to the input computation. F# 10 calls this member for a tail <c>return!</c>.</summary>
         [<NoEagerConstraintApplication>]
         member inline this.ReturnFromFinal(awaiter: 'Awaiter) = this.ReturnFrom(awaiter)
-
-        /// <summary>Delegates to the input computation.</summary>
-        member inline this.ReturnFrom(source: CancellableTaskSource<'T>) =
-            this.ReturnFrom(CancellableTaskSource.ToAwaiter(source.CancellableTask))
 
         /// <summary>Binds the result of a CancellableTask.</summary>
         member inline this.Bind

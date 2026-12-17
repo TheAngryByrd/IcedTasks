@@ -80,15 +80,23 @@ type TailCallMethodBuilder<'T> =
     [<DefaultValue>]
     val mutable TailDepth: int
 
+    [<DefaultValue>]
+    val mutable ScopeDepth: int
+
+    static member inline internal ReleaseSuspended
+        (builder: byref<TailCallMethodBuilder<'T>>, resumptionPoint: int, result: 'T)
+        =
+        if
+            resumptionPoint
+            <> 0
+        then
+            builder.Inner.SetResult(result)
+
     static member inline internal Complete
         (builder: byref<TailCallMethodBuilder<'T>>, resumptionPoint: int, result: 'T)
         =
         if builder.IsTailCall then
-            if
-                resumptionPoint
-                <> 0
-            then
-                builder.Inner.SetResult(result)
+            TailCallMethodBuilder.ReleaseSuspended(&builder, resumptionPoint, result)
 
             builder.TailCallPromise.SetResult(result)
         else
@@ -98,11 +106,7 @@ type TailCallMethodBuilder<'T> =
         (builder: byref<TailCallMethodBuilder<'T>>, resumptionPoint: int, result: 'T, error: exn)
         =
         if builder.IsTailCall then
-            if
-                resumptionPoint
-                <> 0
-            then
-                builder.Inner.SetResult(result)
+            TailCallMethodBuilder.ReleaseSuspended(&builder, resumptionPoint, result)
 
             builder.TailCallPromise.SetException(error)
         else

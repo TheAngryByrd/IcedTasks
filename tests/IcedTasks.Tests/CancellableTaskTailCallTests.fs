@@ -53,8 +53,7 @@ module CancellableTaskTailCallTests =
         | None -> result
         | Some e -> raise e
 
-    let private resultOf (t: Task<'T>) =
-        t.WaitAsync(deadline).GetAwaiter().GetResult()
+    let private resultOf (t: Task<'T>) = TestHelpers.resultWithin deadline t
 
     let private exceptionOf (t: Task<'T>) : exn =
         let error =
@@ -313,6 +312,8 @@ module CancellableTaskTailCallTests =
     let private checkForeignResume () =
         Expect.equal CancellableTaskTailCallDepth.Bind 0 "Both chains hand over immediately."
         use timeout = new CancellationTokenSource(deadline)
+        use other = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token)
+        let marker = AsyncLocal<string>()
         let depth = 5000
         let foreign = ResizeArray<Task<int>>()
         let mutable active = 0
@@ -323,12 +324,20 @@ module CancellableTaskTailCallTests =
         let register (continuation: Action) =
             let last: CancellableTask<int> =
                 tailCallCancellableTask {
+                    let! ct = CancellableTask.getCancellationToken ()
+                    Expect.equal ct other.Token "The foreign step has its own token."
+                    Expect.equal marker.Value "foreign" "The foreign step has its own context."
                     active <- active + 1
 
                     if active > 1 then
                         nested <- true
 
                     continuation.Invoke()
+
+                    Expect.equal
+                        marker.Value
+                        "foreign"
+                        "The continuation restores the foreign context."
 
                     if resumed < depth then
                         deferred <- true
@@ -337,10 +346,14 @@ module CancellableTaskTailCallTests =
                     return 123
                 }
 
-            foreign.Add(chain 0 -1 ignore last timeout.Token)
+            foreign.Add(chain 1 1 (fun () -> marker.Value <- "foreign") last other.Token)
 
         let rec loop n : CancellableTask<int> =
             tailCallCancellableTask {
+                let! ct = CancellableTask.getCancellationToken ()
+                Expect.equal ct timeout.Token "The owner keeps its token."
+                Expect.equal marker.Value "owner" "The owner keeps its context."
+
                 if n = 0 then
                     return 456
                 else
@@ -354,7 +367,9 @@ module CancellableTaskTailCallTests =
                     return! loop (n - one)
             }
 
-        let result = resultOf (chain 0 -1 ignore (loop depth) timeout.Token)
+        let result =
+            resultOf (chain 1 1 (fun () -> marker.Value <- "owner") (loop depth) timeout.Token)
+
         Expect.equal resumed depth "Every continuation runs in a different active chain."
 
         Expect.isTrue nested "A step with stack space starts its callee inside the foreign chain."
@@ -1886,6 +1901,30 @@ module CancellableTaskTailCallTests =
                     ]
                     "The order of the events"
 
+            testCase "An outer cancellableTask runs cleanup once after the tail chain finishes"
+            <| fun () ->
+                let events = ConcurrentQueue<string>()
+                let gate, last = gatedLast events
+
+                let work =
+                    cancellableTask {
+                        try
+                            return! chain (depth ()) -1 ignore last
+                        finally
+                            events.Enqueue "cleanup"
+                    }
+
+                let task = startBeforeCleanup gate events work
+                Expect.equal (resultOf task) 5 "The outer task returns the leaf result."
+
+                Expect.sequenceEqual
+                    events
+                    [
+                        "last"
+                        "cleanup"
+                    ]
+                    "Cleanup follows the leaf."
+
             testCase "A use around a tail chain disposes once, after the last step"
             <| fun () ->
                 let n = depth ()
@@ -2638,22 +2677,102 @@ module CancellableTaskTailCallTests =
                 Expect.equal error.CancellationToken token "The cancellation token propagates."
             )
 
+    let private depthProbe: CancellableTask<int> =
+        let callee =
+            { new TailCallableCancellableTask<int>() with
+                override _.InvokeAtDepth(_, depth) = Task.FromResult depth
+
+                override _.StartTailCall(_, promise) =
+                    let mutable result = promise
+                    result.SetResult -1
+            }
+
+        unbox (box callee)
+
+    let inline private nestedUse outer inner (last: CancellableTask<int>) =
+        let b = tailCallCancellableTask
+
+        b.Delay(fun () ->
+            b.Using(
+                (outer: IDisposable),
+                fun _ ->
+                    b.Using((inner: IAsyncDisposable), fun _ -> b.ReturnFromFinal(b.Source last))
+            )
+        )
+
+    let inline private leaveScopes
+        (fault: exn)
+        (caught: ResizeArray<exn>)
+        (inner: IAsyncDisposable)
+        =
+        let b = tailCallCancellableTask
+
+        b.Delay(fun () ->
+            b.Combine(
+                b.TryWith(
+                    b.Using(
+                        TestHelpers.makeDisposable ignore,
+                        fun _ ->
+                            b.Using(
+                                inner,
+                                fun _ ->
+                                    raise fault
+                                    b.Zero()
+                            )
+                    ),
+                    fun e ->
+                        caught.Add e
+                        b.Zero()
+                ),
+                b.Delay(fun () -> b.ReturnFromFinal(b.Source depthProbe))
+            )
+        )
+
+    let private visits (events: ResizeArray<int>) i =
+        tailCallCancellableTask { return events.Add i }
+
+    let inline private loopCode (items: seq<int>) events =
+        let b = tailCallCancellableTask
+        b.Delay(fun () -> b.For(items, fun i -> b.ReturnFromFinal(b.Source(visits events i))))
+
+    let inline private asyncLoopCode (items: IAsyncEnumerable<int>) events =
+        let b = tailCallCancellableTask
+        b.Delay(fun () -> b.For(items, fun i -> b.ReturnFromFinal(b.Source(visits events i))))
+
+    let private trackedItems (events: ResizeArray<int>) =
+        { new IEnumerable<int> with
+            member _.GetEnumerator() =
+                let mutable current = 0
+
+                { new IEnumerator<int> with
+                    member _.Current = current
+                  interface System.Collections.IEnumerator with
+                      member _.Current = box current
+
+                      member _.MoveNext() =
+                          current <-
+                              current
+                              + 1
+
+                          current
+                          <= 3
+
+                      member _.Reset() = current <- 0
+                  interface IDisposable with
+                      member _.Dispose() = events.Add 4
+                }
+          interface System.Collections.IEnumerable with
+              member this.GetEnumerator() =
+                  (this :?> IEnumerable<int>).GetEnumerator()
+        }
+
     let private stateMachineTests =
         testList "State machine" [
             testCase "A derived builder with inherited Run starts its callee at depth zero"
             <| fun () ->
                 let builder: TailCallCancellableTaskBuilder = InheritedBuilder()
 
-                let callee =
-                    { new TailCallableCancellableTask<int>() with
-                        override _.InvokeAtDepth(_, depth) = Task.FromResult depth
-
-                        override _.StartTailCall(_, promise) =
-                            let mutable result = promise
-                            result.SetResult -1
-                    }
-
-                let work = builder { return! (unbox<CancellableTask<int>> (box callee)) }
+                let work = builder { return! depthProbe }
 
                 Expect.equal
                     (resultOf (work CancellationToken.None))
@@ -2661,27 +2780,146 @@ module CancellableTaskTailCallTests =
                     "An ordinary await starts a new chain."
 
 
-            testCase "A derived builder runs cleanup after its tail callee"
-            <| fun () ->
-                let depth = beyondLimit ()
+                let scoped =
+                    builder {
+                        use _ = TestHelpers.makeDisposable ignore
+                        return! depthProbe
+                    }
 
-                checkDerivedCleanup
+                Expect.equal
+                    (resultOf (scoped CancellationToken.None))
+                    0
+                    "A scoped subclass also starts at depth zero."
+
+            for dynamic in
+                [
                     false
-                    (CancellableTaskTailCallDepth.Bind
-                     - 1)
-
-                checkDerivedCleanup false depth
-
-            testCase "A dynamic derived builder runs cleanup after its tail callee"
-            <| fun () ->
-                let depth = beyondLimit ()
-
-                checkDerivedCleanup
                     true
-                    (CancellableTaskTailCallDepth.Bind
-                     - 1)
+                ] do
+                testCase
+                    $"A derived builder runs cleanup after its tail callee (dynamic = {dynamic})"
+                <| fun () ->
+                    let depth = beyondLimit ()
 
-                checkDerivedCleanup true depth
+                    checkDerivedCleanup
+                        dynamic
+                        (CancellableTaskTailCallDepth.Bind
+                         - 1)
+
+                    checkDerivedCleanup dynamic depth
+
+                testCase
+                    $"A driven step hands over after a fault and pending disposal (dynamic = {dynamic})"
+                <| fun () ->
+                    let gate =
+                        TaskCompletionSource<unit>(
+                            TaskCreationOptions.RunContinuationsAsynchronously
+                        )
+
+                    let inner =
+                        TestHelpers.makeAsyncDisposable (fun () ->
+                            ValueTask(gate.Task.WaitAsync(deadline))
+                        )
+
+                    let fault = InvalidOperationException()
+                    let caught = ResizeArray<exn>()
+
+                    let step =
+                        if dynamic then
+                            TailCallCancellableTaskBuilder.RunDynamic(
+                                leaveScopes fault caught inner
+                            )
+                        else
+                            tailCallCancellableTask.Run(leaveScopes fault caught inner)
+
+                    let work = chain (beyondLimit ()) -1 ignore step CancellationToken.None
+
+                    try
+                        Expect.isFalse work.IsCompleted "Disposal must complete before hand-over."
+                    finally
+                        gate.SetResult()
+
+                    Expect.equal (resultOf work) -1 "The handler has left both scopes."
+                    Expect.equal caught.Count 1 "The handler receives one fault."
+
+                    Expect.isTrue
+                        (Object.ReferenceEquals(fault, caught[0]))
+                        "Disposal preserves the original fault."
+
+                testCase
+                    $"A driven step awaits ReturnFromFinal inside nested use bindings (dynamic = {dynamic})"
+                <| fun () ->
+                    let events = ConcurrentQueue<string>()
+                    let gate, last = gatedLast events
+                    let outer = TestHelpers.makeDisposable (fun () -> events.Enqueue "outer")
+
+                    let inner =
+                        TestHelpers.makeAsyncDisposable (fun () ->
+                            events.Enqueue "inner"
+                            ValueTask()
+                        )
+
+                    let step =
+                        if dynamic then
+                            TailCallCancellableTaskBuilder.RunDynamic(nestedUse outer inner last)
+                        else
+                            tailCallCancellableTask.Run(nestedUse outer inner last)
+
+                    let task =
+                        startBeforeCleanup gate events (chain (beyondLimit ()) -1 ignore step)
+
+                    Expect.equal (resultOf task) 5 "The step returns the result of the leaf."
+
+                    Expect.sequenceEqual
+                        events
+                        [
+                            "last"
+                            "inner"
+                            "outer"
+                        ]
+                        "Both resources outlive the leaf."
+
+                for asyncLoop in
+                    [
+                        false
+                        true
+                    ] do
+                    testCase
+                        $"A driven for loop awaits each ReturnFromFinal and disposes the enumerator (async = {asyncLoop}, dynamic = {dynamic})"
+                    <| fun () ->
+                        let events = ResizeArray<int>()
+                        let items = trackedItems events
+
+                        let step =
+                            if asyncLoop then
+                                let source =
+                                    AsyncEnumerable.AsyncEnumerable(
+                                        items,
+                                        Func<_, _>(fun _ -> ValueTask<unit>(()))
+                                    )
+
+                                if dynamic then
+                                    TailCallCancellableTaskBuilder.RunDynamic(
+                                        asyncLoopCode source events
+                                    )
+                                else
+                                    tailCallCancellableTask.Run(asyncLoopCode source events)
+                            elif dynamic then
+                                TailCallCancellableTaskBuilder.RunDynamic(loopCode items events)
+                            else
+                                tailCallCancellableTask.Run(loopCode items events)
+
+                        resultOf (chain (beyondLimit ()) -1 ignore step CancellationToken.None)
+
+                        Expect.sequenceEqual
+                            events
+                            [
+                                1
+                                2
+                                3
+                                4
+                            ]
+                            "The enumerator is disposed after all visits."
 
             for name in
                 [

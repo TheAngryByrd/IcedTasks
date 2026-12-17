@@ -38,7 +38,7 @@ A tail call occurs only when all of these conditions are true:
 
 - The project loads the `net10.0` or later build of IcedTasks. The `net9.0` build does not include this builder, even if your project uses F# 10.
 - The project compiles with F# 10 or later (`LangVersion` 10.0 or later). The builder members are inline, so the language version of your project decides. For [runtime async](../How-To-Guides/Use-runtime-async-task-builders.html) on .NET 11, set `<LangVersion>preview</LangVersion>`.
-- The `return!` is in tail position. F# 10 calls the builder method `ReturnFromFinal` for a `return!` in tail position, for example the last expression or a branch of an `if` or a `match`. A `return!` in the body of a `try`, or inside `use`, `for`, or `while`, is not in tail position.
+- The `return!` is in tail position. For example, put `return!` at the end of the function or in the final branch of an `if` or a `match`. The builder awaits the callee in the body of a `try`, in a `use` or `use!` scope, and in a `for` or `while` loop.
 - Pass the cold `tailCallCancellableTask` function to `return!`, for example `return! countDown (n - 1)`. You can reuse the function. If you supply the token first, as in `return! work ct`, the builder gets a task and awaits it.
 
 If the caller or callee uses `cancellableTask`, the caller awaits the callee. In a mutual recursion, use `tailCallCancellableTask` in all functions in the cycle.
@@ -56,6 +56,8 @@ let runCountDown n (cleanup: unit -> unit) =
             cleanup ()
     }
 ```
+
+Some F# 10 compilers, including the one in SDK `10.0.115`, [select `ReturnFromFinal` inside `use`, `use!`, and `for`](https://github.com/dotnet/fsharp/pull/19403). The state-machine builder still awaits the callee. This lets the step dispose the resource or continue the loop. If you compiled your application with an earlier preview of this builder, rebuild it. The compiler copies the builder code into your application.
 
 If you need cleanup after each step, use a `while` loop with `try/finally` inside the loop.
 

@@ -6,6 +6,7 @@ field IcedTasks.CancellableTaskTailCallDepth::static EnvironmentVariableName: Sy
 field IcedTasks.CancellableTaskTailCallDepth::static SettingName: System.String
 field IcedTasks.TailCallMethodBuilder`1::Inner: System.Runtime.CompilerServices.AsyncTaskMethodBuilder<T>
 field IcedTasks.TailCallMethodBuilder`1::IsTailCall: System.Boolean
+field IcedTasks.TailCallMethodBuilder`1::ScopeDepth: System.Int32
 field IcedTasks.TailCallMethodBuilder`1::TailCallPromise: System.Runtime.CompilerServices.AsyncTaskMethodBuilder<T>
 field IcedTasks.TailCallMethodBuilder`1::TailDepth: System.Int32
 method IcedTasks.CancellableTaskSource::static ToAwaiter<T:0:>(Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Threading.Tasks.Task<T>>) : Microsoft.FSharp.Core.FSharpFunc<System.Threading.CancellationToken,System.Runtime.CompilerServices.TaskAwaiter<T>> []

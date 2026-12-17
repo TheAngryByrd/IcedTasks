@@ -1,11 +1,11 @@
 # Tail calls in tailCallCancellableTask
 
-A tail `return!` of a `tailCallCancellableTask` value is a tail call in the `net10.0` and later builds. It exists only under `#if NET10_0_OR_GREATER` (state machine) and `#if NET11_0_OR_GREATER` (runtime async). The consumer must compile with F# 10 or later, because the compiler calls `ReturnFromFinal` only for a `return!` in tail position. Human docs: `docsSrc/Explanations/Tail-calls-in-cancellableTask.md`.
+A tail `return!` of a `tailCallCancellableTask` value is a tail call in the `net10.0` and later builds. It exists only under `#if NET10_0_OR_GREATER` (state machine) and `#if NET11_0_OR_GREATER` (runtime async). The consumer must compile with F# 10 or later, to select `ReturnFromFinal` for a tail `return!`. Human docs: `docsSrc/Explanations/Tail-calls-in-cancellableTask.md`.
 
 | File | Contents |
 |---|---|
 | `CancellableTaskTailCall.fs` | `TailCallableCancellableTask<'T>`, `CancellableTaskTailCallDepth` (setting, `Bind`, `HasStackRoom`), `TailCallFlow` (flow state of a step), `TaskLoop<'T>` (private), `CancellableTaskTailCall<'T>.Call` (the loop on each thread), `CancellableTaskSource<'T>` |
-| `TaskLike.fs` | `TailCallMethodBuilder` contains `Inner`, `TailCallPromise`, `IsTailCall`, and `TailDepth`. The typed awaiter path calls `Inner` directly. |
+| `TaskLike.fs` | `TailCallMethodBuilder` contains `Inner`, `TailCallPromise`, `IsTailCall`, `TailDepth`, and `ScopeDepth`. The typed awaiter path calls `Inner` directly. |
 | `CancellableTask.fs` | `Run`/`RunDynamic` return an object expression with `Invoke`, `InvokeAtDepth`, `StartTailCall`. `Source` returns the struct. The intrinsic extension `type TailCallCancellableTaskBuilder with` (same module and file) has `ReturnFromFinal`, `ReturnFrom`, `Bind`, `BindReturn`, `MergeSources` for the struct. |
 | `RuntimeTailCall.fs` | `RuntimeTailCallable<'T>` (`Body` set once by `Run`), `RuntimeTailCallState` (per thread), `RuntimeTailCallDriver<'T>` (`Drive`, `HandOver`, the loop), `RuntimeTailCallLoop` (internal) |
 | `RuntimeTask.fs` | Plain builders await `Task` and `ValueTask` directly with `AsyncHelpers.Await`. They have no dependency on the tail-call driver. |
@@ -21,7 +21,9 @@ The depth limit bounds the number of consecutive callers that await the next ste
 flowchart TD
     rff["ReturnFromFinal(source)"] --> exact{"Built-in state-machine builder?"}
     exact -- no --> bind["await, as ReturnFrom"]
-    exact -- yes --> isCt{"callee is a state-machine tailCallCancellableTask from Run?"}
+    exact -- yes --> scope{"ScopeDepth = 0?"}
+    scope -- no --> bind
+    scope -- yes --> isCt{"callee is a state-machine tailCallCancellableTask from Run?"}
     isCt -- no --> bind
     isCt -- yes --> cond{"already handed over, or TailDepth >= Bind, or stack low?"}
     cond -- no --> deeper["InvokeAtDepth(ct, depth + 1), await (frame kept)"]
@@ -66,6 +68,8 @@ task.ConfigureAwait(false).GetAwaiter()
 
 F# copies builder code into the consumer. Preserve these meanings for binaries that use version 1. If they must change, add new entry points and keep the old ones for those consumers. Before changing this protocol, run a consumer compiled against version 1 with the new DLL. The 0.11.9 binary check covers ordinary builders only.
 
+- Both implementations require the exact built-in builder type for a tail call. A subclass uses an ordinary await even if it inherits `Run` or the caller upcasts it. This starts the callee at depth zero. Check both rules with a precompiled consumer before changing either one. Replacing the DLL cannot change a rule that the compiler copied into the caller.
+- State-machine consumers use `ScopeDepth` to count open resource and enumerator scopes. Each `Using` increments it on entry and decrements it in compensation. Both forms of `For` use this rule. Some F# 10 compilers select `ReturnFromFinal` inside those scopes (dotnet/fsharp#19403). Nonzero depth forces an ordinary await even in a driven step. The next eligible call after scope exit uses the original tail depth.
 - State machine: inline code uses `TailCallMethodBuilder.Inner` by reference. `TailDepth` counts bound calls. When `IsTailCall` is true, `TailCallPromise` owns the chain result. Both `StartTailCall` implementations copy the promise before they set this flag. The first caller materializes the task of `Inner` or the separate promise before it passes the builder by value. Pass that promise, the token and the suspension flag to `CancellableTaskTailCall.Call`. Complete the private task of a suspended step once.
 - Runtime async: `EnterStep` consumes the owner, depth, driver and step before the body runs. Only a loop with its `Active` link installed can supply a non-null driver to `CallStep`. Pass the same step local by reference to `HandOver`. `SetNext` and `TakeNext` transfer one callee on the current thread. `BindOrDrive` starts the initial chain or binds the callee. These helpers own the internal fields. A new consumer must not read those fields directly.
 - Runtime async: a direct call of `ReturnFromFinal` outside `Run` can leave a callee in `Next`. A new body clears it at entry. A body that already started and resumes there can read the stale callee. Only the computation expression must call `ReturnFromFinal`.

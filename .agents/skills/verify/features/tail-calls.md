@@ -8,6 +8,8 @@ Direct recursion, mutual recursion, asynchronous waits, and inline resumption.
 
 Write a recursive `tailCallCancellableTask` with a final `return!` of another unstarted `tailCallCancellableTask`. Start the result with a token.
 
+Compile a `net10.0` consumer with the first supported SDK and the current SDK. Use a driven step with a cold `return!` in `use`, `use!`, and both types of `for` loop. Check disposal and every iteration at the default limit and at zero. A newer compiler can hide a defect by choosing `ReturnFrom`. Use the explicit `ReturnFromFinal` tests to check the older lowering on the current SDK.
+
 ## Driving it with Expecto
 
 Run the [consumer checks](../SKILL.md). In the TRX, check the million-level recursion tests on a 1 MB stack and the 10,000-level asynchronous loop. Check both flow groups. An inline continuation with stack space must start its callee before the code that resumes it returns.
