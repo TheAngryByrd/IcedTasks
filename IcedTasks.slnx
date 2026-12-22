@@ -12,6 +12,7 @@
     <Project Path="examples/ILSpySamples/ILSpySamples.fsproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/IcedTasks.Analyzers/IcedTasks.Analyzers.fsproj" />
     <Project Path="src/IcedTasks/IcedTasks.fsproj">
       <Platform Solution="*|x64" Project="x64" />
       <Platform Solution="*|x86" Project="x86" />

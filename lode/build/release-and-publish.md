@@ -44,6 +44,10 @@ An empty changelog fails the build.
 - `GitHubRelease` makes a draft release, uploads `dist/*.nupkg`, and then publishes the release.
 - `publish.yml` uses NuGet trusted publishing. See [CI workflows](ci-workflows.md).
 
+## Packages
+
+Each release publishes `IcedTasks` and `IcedTasks.Analyzers` with the same version and release notes. `PublishToNuGet` pushes `dist/*.nupkg`. The nuget.org trusted publishing policy must permit both package IDs. The push uses `--skip-duplicate`, so a retry of the publish workflow pushes only the packages that nuget.org does not have. `IcedTasks.Analyzers` pins `FSharp.Analyzers.SDK` 0.43.0, and a consumer needs the `fsharp-analyzers` tool with the same major and minor version. An upgrade of the SDK is a breaking change for consumers of the analyzer. Update the tool version in the package README, the docs page, and `tests/IcedTasks.Analyzers.Consumer/.config/dotnet-tools.json` in the same change.
+
 `README.md` "Releasing" describes the same flow for maintainers.
 
 Related: [FAKE targets](fake-targets.md), [build summary](summary.md).

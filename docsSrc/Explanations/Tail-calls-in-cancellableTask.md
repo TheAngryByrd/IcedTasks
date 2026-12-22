@@ -148,6 +148,10 @@ This call keeps the caller alive until the callee completes. If you use this pat
 - Only the computation expression should call `ReturnFromFinal`. A direct call can leave a callee on the thread. A new body clears it at entry. A body that resumes on that thread can take the wrong callee.
 - The `[<TailCall>]` attribute (warning FS3569) cannot check these builders. It reports a warning on each `return!` of an inline builder, also on a correct tail call.
 
+## Check a recursive cycle
+
+The `IcedTasks.Analyzers` package reports `ICED001` for a recursive call that it cannot verify as a tail call. For example, it finds work after a call and a change of builder in a mutual recursion. See [Check tail calls with an analyzer](../How-To-Guides/Check-tail-calls-with-an-analyzer.html).
+
 ## Cost
 
 Use a `while` loop when you can express the same work in either form. A tail call limits stack use, but each step can still allocate memory.
