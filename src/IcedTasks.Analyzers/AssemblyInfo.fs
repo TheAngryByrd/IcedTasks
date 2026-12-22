@@ -5,19 +5,19 @@ open System.Reflection
 [<assembly: AssemblyTitleAttribute("IcedTasks.Analyzers")>]
 [<assembly: AssemblyProductAttribute("IcedTasks")>]
 [<assembly: AssemblyVersionAttribute("0.12.0")>]
-[<assembly: AssemblyMetadataAttribute("ReleaseDate","2026-12-17T00:00:00.0000000")>]
+[<assembly: AssemblyMetadataAttribute("ReleaseDate","2026-12-22T00:00:00.0000000-07:00")>]
 [<assembly: AssemblyFileVersionAttribute("0.12.0")>]
 [<assembly: AssemblyInformationalVersionAttribute("0.12.0")>]
 [<assembly: AssemblyMetadataAttribute("ReleaseChannel","beta")>]
-[<assembly: AssemblyMetadataAttribute("GitHash","3615de96695edec2ca3150e2c683984f1a4ef83b")>]
+[<assembly: AssemblyMetadataAttribute("GitHash","48b3baa68aeb789c66a38dad4fe693d5d1f6a24a")>]
 do ()
 
 module internal AssemblyVersionInformation =
     let [<Literal>] AssemblyTitle = "IcedTasks.Analyzers"
     let [<Literal>] AssemblyProduct = "IcedTasks"
     let [<Literal>] AssemblyVersion = "0.12.0"
-    let [<Literal>] AssemblyMetadata_ReleaseDate = "2026-12-17T00:00:00.0000000"
+    let [<Literal>] AssemblyMetadata_ReleaseDate = "2026-12-22T00:00:00.0000000-07:00"
     let [<Literal>] AssemblyFileVersion = "0.12.0"
     let [<Literal>] AssemblyInformationalVersion = "0.12.0"
     let [<Literal>] AssemblyMetadata_ReleaseChannel = "beta"
-    let [<Literal>] AssemblyMetadata_GitHash = "3615de96695edec2ca3150e2c683984f1a4ef83b"
+    let [<Literal>] AssemblyMetadata_GitHash = "48b3baa68aeb789c66a38dad4fe693d5d1f6a24a"
