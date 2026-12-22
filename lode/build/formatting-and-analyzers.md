@@ -40,9 +40,10 @@ flowchart LR
 
 ## Tail calls in consumer code
 
-The optional [IcedTasks analyzer](../../analyzers/README.md) uses its own tool manifest. Run `pwsh -File analyzers/verify.ps1` from the repository root. The script builds `analyzers/tests/Cases.fsproj` for `net10.0` and for runtime async on `net11.0`. The runtime package has no project reference to the analyzer. The analyzer projects are not in `IcedTasks.slnx`, so CI does not build or test them, and the release does not publish them.
+The optional `IcedTasks.Analyzers` package (`src/IcedTasks.Analyzers`) reports `ICED001`. It packs the analyzer DLL in `analyzers/dotnet/fs`, as `Ionide.Analyzers` does, and it has no dependencies. The `IcedTasks` package does not reference it.
 
-For `return! loop n`, check the typed tree for the resolved builder's `ReturnFromFinal(Source(loop n))`. A wrapped call can still reach a driver instruction in IL. The original function must reach the builder directly. The analyzer also checks that the caller forwards the result of any nested builder.
+`tests/IcedTasks.Analyzers.Consumer` is a program that is not in `IcedTasks.slnx`. A line in `Examples.fs` that ends with `// ICED001` must give one warning, and all other lines must give none. Lines in `#if RUNTIME_ASYNC` count on `net11.0` only. The `TestAnalyzerPackage` target checks this with the packed DLL ([FAKE targets](fake-targets.md)). The project has its own tool manifest, because the analyzers of the repository build need an older `fsharp-analyzers` version.
+For `return! loop n`, check the typed tree for the resolved builder's `ReturnFromFinal(Source(loop n))`. A wrapped call can still reach a driver instruction in IL. The original function must reach the builder directly. The analyzer also checks that the caller forwards the result of any nested builder. A branch that returns the callee without a computation is not an await, so it is valid if both functions return the same builder.
 
 ```mermaid
 flowchart TD
@@ -53,7 +54,7 @@ flowchart TD
     Direct -->|No| Warn[ICED001]
 ```
 
-The analyzer uses explicit stacks to walk the typed tree and to find strongly connected components. An edge belongs to a cycle if its endpoints share a component. Both graph passes together take linear time in the number of bindings and edges. A subclass of either builder always awaits. The analyzer finds a subclass from the base types of the `Run` receiver, so a subclass with its own `Run` also counts. The static type can hide a subclass after an upcast.
+The analyzer uses explicit stacks to walk the typed tree and to find strongly connected components. An edge belongs to a cycle if its endpoints share a component. Both graph passes together take linear time in the number of bindings and edges, if symbol lookup takes constant time. FSharp.Compiler.Service hashes a local symbol by its name, so many local functions with one name make the lookup slower. A subclass of either builder always awaits its callees. If the subclass inherits `Run`, another built-in builder can hand over to its result. The analyzer finds a subclass from the base types of the `Run` receiver, so a subclass with its own `Run` also counts. The static type can hide a subclass after an upcast.
 
 See the [tail-call contract](../builders/tail-calls.md). The graph covers one typed file. Use the subprocess probes to check runtime stack use.
 

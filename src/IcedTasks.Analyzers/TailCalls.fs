@@ -16,14 +16,21 @@ module TailCalls =
 
     type private Position =
         | Result
+        | Outside
         | Body of Builder
         | Argument of Builder
-        | Other
+        | Pending
+
+    type private CallKind =
+        | Returned
+        | Forwarded of Builder
+        | Awaited
 
     type private Edge = {
         Callee: Symbol
         Location: range
-        ForwardedBy: Builder option
+        Kind: CallKind
+        InComputation: bool
     }
 
     let private builderEntity (entity: FSharpEntity) =
@@ -50,6 +57,7 @@ module TailCalls =
             || inheritsBuilder parent.TypeDefinition
         | _ -> false
 
+    /// The builder that runs the body, and the builder that makes the function result.
     let private resolve run (instance: FSharpExpr) =
         let receiver = instance.Type.StripAbbreviations()
 
@@ -57,17 +65,22 @@ module TailCalls =
             receiver.HasTypeDefinition
             && inheritsBuilder receiver.TypeDefinition
         then
-            Some Derived
+            Some(
+                Derived,
+                builder run
+                |> Option.defaultValue Derived
+            )
         else
             builder run
+            |> Option.map (fun kind -> kind, kind)
 
     type private FunctionInfo = {
-        Builders: Set<Builder>
+        Results: Set<Builder>
         Edges: ResizeArray<Edge>
     }
 
     let private inspectBinding (bindings: Queue<Symbol option * FSharpExpr>) body =
-        let mutable builders = Set.empty
+        let mutable results = Set.empty
         let edges = ResizeArray<Edge>()
         let pending = Stack<Position * FSharpExpr>()
         let visit position expression = pending.Push(position, expression)
@@ -78,19 +91,26 @@ module TailCalls =
 
             let inner =
                 match position with
+                | Result
+                | Outside -> Outside
                 | Body _ -> position
-                | _ -> Other
+                | Argument _
+                | Pending -> Pending
 
             let edge callee =
-                let forwarded =
-                    match position with
-                    | Argument kind -> Some kind
-                    | _ -> None
-
                 edges.Add {
                     Callee = callee
                     Location = expr.Range
-                    ForwardedBy = forwarded
+                    Kind =
+                        match position with
+                        | Result -> Returned
+                        | Argument kind -> Forwarded kind
+                        | _ -> Awaited
+                    InComputation =
+                        match position with
+                        | Result
+                        | Outside -> false
+                        | _ -> true
                 }
 
             match expr with
@@ -104,11 +124,11 @@ module TailCalls =
                 visit position rest
             | Lambda(_, rest) when position = Result -> visit Result rest
             | IfThenElse(condition, left, right) when position = Result ->
-                visit Other condition
+                visit Outside condition
                 visit Result left
                 visit Result right
             | DecisionTree(decision, targets) when position = Result ->
-                visit Other decision
+                visit Outside decision
 
                 for _, target in targets do
                     visit Result target
@@ -117,32 +137,35 @@ module TailCalls =
                 visit Result handler
             | TryFinally(body, cleanup, _, _) when position = Result ->
                 visit Result body
-                visit Other cleanup
+                visit Outside cleanup
             | Sequential(first, last) when position = Result ->
-                visit Other first
+                visit Outside first
                 visit Result last
             | Application(Lambda(_, Call(_, run, _, _, [ content ])), _, [ instance ]) when
                 run.CompiledName = "Run"
                 ->
-                visit Other instance
+                visit inner instance
 
                 match position, resolve run instance with
-                | Result, Some kind ->
-                    builders <- Set.add kind builders
-                    visit (Body kind) content
-                | Argument outer, Some kind when outer = kind -> visit (Body kind) content
-                | _ -> visit Other content
+                | Result, Some(body, result) ->
+                    results <- Set.add result results
+                    visit (Body body) content
+                | Argument outer, Some(body, result) when outer = result ->
+                    visit (Body body) content
+                | _, Some _ -> visit Pending content
+                | _, None -> visit inner content
             | Call(_, finalCall, _, _, [ Call(_, source, _, _, [ argument ]) ]) when
                 finalCall.CompiledName = "ReturnFromFinal"
                 && source.CompiledName = "Source"
                 ->
-                match position with
-                | Body kind when
-                    builder finalCall = Some kind
-                    && builder source = Some kind
+                match position, builder finalCall with
+                | Body kind, Some final when
+                    (kind = final
+                     || kind = Derived)
+                    && builder source = Some final
                     ->
                     visit (Argument kind) argument
-                | _ -> visit Other argument
+                | _ -> visit inner argument
             | Call(_, callee, _, _, _) ->
                 edge callee
 
@@ -159,7 +182,7 @@ module TailCalls =
                 for child in expr.ImmediateSubExpressions do
                     visit inner child
 
-        { Builders = builders; Edges = edges }
+        { Results = results; Edges = edges }
 
     let private callGraph (tree: FSharpImplementationFileContents) =
         let functions = Dictionary<Symbol, FunctionInfo>()
@@ -228,20 +251,21 @@ module TailCalls =
         groups
 
     let private warning (info: FunctionInfo) (target: FunctionInfo) edge =
+        let sameBuilder =
+            Some "Use the same tailCallCancellableTask builder throughout the recursive cycle."
+
         let guidance =
-            match edge.ForwardedBy with
-            | _ when info.Builders.Contains Derived ->
+            match edge.Kind with
+            | Forwarded Derived ->
                 Some
                     "Use the built-in tailCallCancellableTask builder. A derived builder awaits the call."
-            | Some kind when
-                target.Builders = Set.singleton kind
-                && target.Builders = info.Builders
-                ->
-                None
-            | Some _ ->
-                Some "Use the same tailCallCancellableTask builder throughout the recursive cycle."
-            | None ->
-                Some "Pass the unstarted call directly to return! with no pending work or cleanup."
+            | Forwarded kind when target.Results = Set.singleton kind -> None
+            | Returned when target.Results = info.Results -> None
+            | Forwarded _
+            | Returned -> sameBuilder
+            | Awaited ->
+                Some
+                    "Pass the unstarted call directly to return! in the computation that the function returns, with no pending work or cleanup."
 
         guidance
         |> Option.map (fun suggestion -> {
@@ -249,7 +273,7 @@ module TailCalls =
             Code = "ICED001"
             Severity = Severity.Warning
             Range = edge.Location
-            Message = $"Cannot verify a tail call to '{edge.Callee.DisplayName}'. {suggestion}"
+            Message = $"Cannot verify a tail call to '%s{edge.Callee.DisplayName}'. %s{suggestion}"
             Fixes = []
         })
 
@@ -259,8 +283,11 @@ module TailCalls =
 
         [
             for KeyValue(caller, info) in functions do
-                if not info.Builders.IsEmpty then
-                    for edge in info.Edges do
+                for edge in info.Edges do
+                    if
+                        edge.InComputation
+                        || not info.Results.IsEmpty
+                    then
                         match groups.TryGetValue edge.Callee with
                         | true, group when group = groups[caller] ->
                             match warning info functions[edge.Callee] edge with
@@ -269,22 +296,22 @@ module TailCalls =
                         | _ -> ()
         ]
 
-    [<CliAnalyzer "IcedTasks.TailCalls">]
-    let cli: Analyzer<CliContext> =
-        fun ctx ->
-            async {
-                return
-                    ctx.TypedTree
-                    |> Option.map inspect
-                    |> Option.defaultValue []
-            }
+    let private inspectOption tree =
+        async {
+            return
+                tree
+                |> Option.map inspect
+                |> Option.defaultValue []
+        }
 
-    [<EditorAnalyzer "IcedTasks.TailCalls">]
-    let editor: Analyzer<EditorContext> =
-        fun ctx ->
-            async {
-                return
-                    ctx.TypedTree
-                    |> Option.map inspect
-                    |> Option.defaultValue []
-            }
+    /// <summary>Reports <c>ICED001</c> from the <c>fsharp-analyzers</c> command.</summary>
+    [<CliAnalyzer("IcedTasks.TailCalls",
+                  "Finds recursive calls that tailCallCancellableTask cannot hand over.",
+                  "https://www.jimmybyrd.me/IcedTasks/How-To-Guides/Check-tail-calls-with-an-analyzer.html")>]
+    let cli: Analyzer<CliContext> = fun ctx -> inspectOption ctx.TypedTree
+
+    /// <summary>Reports <c>ICED001</c> in an editor.</summary>
+    [<EditorAnalyzer("IcedTasks.TailCalls",
+                     "Finds recursive calls that tailCallCancellableTask cannot hand over.",
+                     "https://www.jimmybyrd.me/IcedTasks/How-To-Guides/Check-tail-calls-with-an-analyzer.html")>]
+    let editor: Analyzer<EditorContext> = fun ctx -> inspectOption ctx.TypedTree

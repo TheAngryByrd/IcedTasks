@@ -43,6 +43,9 @@
     <PackageVersion Include="Octokit" Version="14.0.0" />
     <PackageVersion Include="MSBuild.StructuredLogger" Version="2.2.472" />
 
+    <!-- IcedTasks.Analyzers. Consumers need the fsharp-analyzers tool with the same major and minor version. -->
+    <PackageVersion Include="FSharp.Analyzers.SDK" Version="0.43.0" />
+
     <!-- Analyzers -->
     <PackageVersion Include="FSharp.Analyzers.Build" Version="0.4.0" />
     <PackageVersion Include="Ionide.Analyzers" Version="0.14.9" />

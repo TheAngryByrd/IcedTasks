@@ -150,9 +150,7 @@ This call keeps the caller alive until the callee completes. If you use this pat
 
 ## Check a recursive cycle
 
-The optional [IcedTasks analyzer](https://github.com/TheAngryByrd/IcedTasks/tree/master/analyzers) reports `ICED001` when it cannot verify a recursive call in a `tailCallCancellableTask` expression. It checks the builder methods that F# selected. It can find pending work after a call and a change of builder in a mutually recursive cycle.
-
-The analyzer checks one file at a time. Calls through function values or other assemblies can hide a cycle. Test deep recursion in a separate process.
+The `IcedTasks.Analyzers` package reports `ICED001` for a recursive call that it cannot verify as a tail call. For example, it finds work after a call and a change of builder in a mutual recursion. See [Check tail calls with an analyzer](../How-To-Guides/Check-tail-calls-with-an-analyzer.html).
 
 ## Cost
 

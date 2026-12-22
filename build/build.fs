@@ -682,9 +682,18 @@ let binaryCompat ctx =
                 libraryFramework
                 actual.Messages.Length
 
+let analyzerConsumerDir =
+    rootDirectory
+    </> "tests/IcedTasks.Analyzers.Consumer"
+
+let analyzerConsumerProject =
+    analyzerConsumerDir
+    </> "IcedTasks.Analyzers.Consumer.fsproj"
+
 let watchTests _ =
     !!testsGlob
     -- binaryCompatProject
+    -- analyzerConsumerProject
     |> Seq.map (fun proj ->
         fun () ->
             dotnet.watch
@@ -793,6 +802,196 @@ let dotnetPack ctx =
                 }
         })
         sln
+
+let extractAnalyzerPackage () =
+    let package =
+        distDir
+        </> $"IcedTasks.Analyzers.{latestEntry.NuGetVersion}.nupkg"
+
+    let extracted =
+        rootDirectory
+        </> "temp/analyzer-package"
+
+    Shell.cleanDir extracted
+    IO.Compression.ZipFile.ExtractToDirectory(package, extracted)
+
+    let files =
+        !!(extracted
+           </> "**/*.dll")
+        |> Seq.map (fun file -> IO.Path.GetRelativePath(extracted, file).Replace('\\', '/'))
+        |> Seq.toList
+
+    let expected = [ "analyzers/dotnet/fs/IcedTasks.Analyzers.dll" ]
+
+    if
+        files
+        <> expected
+    then
+        failwith $"%s{package} contains the DLL files %A{files}. Expected %A{expected}."
+
+    extracted
+    </> "analyzers/dotnet/fs"
+
+// The lines of Examples.fs that end with this marker must give a warning. All other lines must give none.
+let analyzerMarker = "// ICED001"
+
+let expectedAnalyzerLines runtimeAsync (source: string[]) =
+    source
+    |> Array.indexed
+    |> Array.fold
+        (fun (included, lines) (index, line) ->
+            match line.Trim() with
+            | "#if RUNTIME_ASYNC" -> runtimeAsync, lines
+            | "#endif" -> true, lines
+            | text when
+                included
+                && text.EndsWith analyzerMarker
+                ->
+                included,
+                index + 1
+                :: lines
+            | _ -> included, lines
+        )
+        (true, [])
+    |> snd
+    |> List.rev
+
+let reportedAnalyzerLines (source: string[]) (report: string) =
+    use document = Text.Json.JsonDocument.Parse(IO.File.ReadAllText report)
+
+    [
+        for run in document.RootElement.GetProperty("runs").EnumerateArray() do
+            for result in run.GetProperty("results").EnumerateArray() do
+                let message = result.GetProperty("message").GetProperty("text").GetString()
+
+                let location = result.GetProperty("locations").[0].GetProperty("physicalLocation")
+
+                let file = location.GetProperty("artifactLocation").GetProperty("uri").GetString()
+                let region = location.GetProperty("region")
+                let line = region.GetProperty("startLine").GetInt32()
+
+                let level =
+                    match result.TryGetProperty "level" with
+                    | true, value -> value.GetString()
+                    | _ -> "warning"
+
+                let callee = message.Split('\'').[1]
+
+                let isExpected =
+                    result.GetProperty("ruleId").GetString() = "ICED001"
+                    && level = "warning"
+                    && file.EndsWith "Examples.fs"
+                    && Text.RegularExpressions.Regex.IsMatch(
+                        source[line - 1],
+                        $@"\b%s{Text.RegularExpressions.Regex.Escape callee}\b"
+                    )
+
+                if not isExpected then
+                    failwith $"%s{report} contains an unexpected diagnostic: {result}"
+
+                line
+    ]
+    |> List.sort
+
+let testAnalyzerPackage ctx =
+    let config = configuration ctx.Context.AllExecutingTargets
+    let analyzersPath = extractAnalyzerPackage ()
+
+    let inConsumerDir (o: DotNet.Options) =
+        DotNet.Options.withWorkingDirectory analyzerConsumerDir o
+
+    retryIfInCI 10 (fun () -> dotnet.tool inConsumerDir "tool" "restore")
+
+    retryIfInCI
+        10
+        (fun () ->
+            DotNet.build
+                (fun c -> {
+                    c with
+                        Common =
+                            c.Common
+                            |> DotNet.Options.withAdditionalArgs [ maxCpuMsBuild.Value ]
+                        Configuration = config
+                        MSBuildParams = {
+                            c.MSBuildParams with
+                                Properties = [ "PackageVersion", latestEntry.NuGetVersion ]
+                        }
+                })
+                analyzerConsumerProject
+        )
+
+    let source =
+        IO.File.ReadAllLines(
+            analyzerConsumerDir
+            </> "Examples.fs"
+        )
+
+    let analyze targetFramework =
+        async {
+            let report =
+                rootDirectory
+                </> $"temp/analyzer-%s{targetFramework}.sarif"
+
+            Shell.rm report
+
+            let result =
+                CreateProcess.fromRawCommand (DotNet.Options.Create()).DotNetCliPath [
+                    "tool"
+                    "run"
+                    "fsharp-analyzers"
+                    "--"
+                    "--project"
+                    analyzerConsumerProject
+                    "--property"
+                    $"TargetFramework=%s{targetFramework}"
+                    "--property"
+                    $"Configuration=%s{configurationName config}"
+                    "--analyzers-path"
+                    analyzersPath
+                    "--fail-on-type-errors"
+                    "--report"
+                    report
+                ]
+                |> CreateProcess.withWorkingDirectory analyzerConsumerDir
+                |> CreateProcess.withTimeout (TimeSpan.FromMinutes 5.)
+                |> CreateProcess.redirectOutput
+                |> Proc.run
+
+            return targetFramework, report, result
+        }
+
+    let runs =
+        [
+            "net10.0"
+            "net11.0"
+        ]
+        |> List.map analyze
+        |> Async.Parallel
+        |> Async.RunSynchronously
+
+    for targetFramework, report, result in runs do
+        if
+            result.ExitCode
+            <> 0
+        then
+            failwith
+                $"The analyzer failed on %s{targetFramework} with exit code %d{result.ExitCode}.%s{Environment.NewLine}%s{result.Result.Output}%s{result.Result.Error}"
+
+        let expected = expectedAnalyzerLines (targetFramework = "net11.0") source
+        let reported = reportedAnalyzerLines source report
+
+        if
+            reported
+            <> expected
+        then
+            let missing = List.except reported expected
+            let extra = List.except expected reported
+
+            failwith
+                $"ICED001 on %s{targetFramework}: missing on lines %A{missing}, unexpected on lines %A{extra}, %d{reported.Length} reported, %d{expected.Length} expected."
+
+        Trace.log
+            $"Analyzer package: %d{reported.Length} expected ICED001 warnings on %s{targetFramework}"
 
 let publishToNuget _ =
     allPublishChecks ()
@@ -938,6 +1137,7 @@ let initTargets () =
     Target.create "WatchTests" watchTests
     Target.create "GenerateAssemblyInfo" generateAssemblyInfo
     Target.create "DotnetPack" dotnetPack
+    Target.create "TestAnalyzerPackage" testAnalyzerPackage
     Target.create "PublishToNuGet" publishToNuget
     Target.create "GitRelease" gitRelease
     Target.create "GitHubRelease" githubRelease
@@ -1011,6 +1211,7 @@ let initTargets () =
     ==> "DotnetTest"
     ==> "BinaryCompat"
     ==> "DotnetPack"
+    ==> "TestAnalyzerPackage"
     ==> "PublishToNuGet"
     ==> "GitHubRelease"
     ==>! "Publish"
@@ -1030,6 +1231,6 @@ let main argv =
     |> Context.setExecutionContext
 
     initTargets ()
-    Target.runOrDefaultWithArguments "DotnetPack"
+    Target.runOrDefaultWithArguments "TestAnalyzerPackage"
 
     0 // return an integer exit code

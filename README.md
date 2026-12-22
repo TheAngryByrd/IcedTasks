@@ -279,7 +279,7 @@ Install one of these:
 $ ./build.sh  <optional buildtarget>// on unix
 ```
 
-The default target is `DotnetPack`. It runs `Clean`, `DotnetRestore`, `CheckFormatCode`, `DotnetBuild`, `DotnetTest`, `BinaryCompat`, and `DotnetPack`. Off CI, `CheckFormatCode` formats the source files in place. The build writes the library to `src/IcedTasks/bin/<configuration>/<target framework>/IcedTasks.dll` for each target framework, and the packages to `dist/`.
+The default target is `TestAnalyzerPackage`. It runs `Clean`, `DotnetRestore`, `CheckFormatCode`, `DotnetBuild`, `DotnetTest`, `BinaryCompat`, `DotnetPack`, and `TestAnalyzerPackage`. Off CI, `CheckFormatCode` formats the source files in place. The build writes the library to `src/IcedTasks/bin/<configuration>/<target framework>/IcedTasks.dll` for each target framework, and the packages to `dist/`.
 
 ---
 
@@ -296,6 +296,7 @@ The default target is `DotnetPack`. It runs `Clean`, `DotnetRestore`, `CheckForm
 - `WatchTests` - Runs [dotnet watch](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-watch) test on each test project.
 - `GenerateAssemblyInfo` - Generates `AssemblyInfo.fs` for the source projects.
 - `DotnetPack` - Runs [dotnet pack](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-pack) and writes the packages to `dist/`.
+- `TestAnalyzerPackage` - Runs the analyzer from the packed `IcedTasks.Analyzers` package on `tests/IcedTasks.Analyzers.Consumer`. It fails if the `ICED001` warnings differ from the `// ICED001` markers in `Examples.fs`.
 - `PublishToNuGet` - Pushes the packages in `dist/` to NuGet with `dotnet nuget push`. It runs only on CI.
 - `GitRelease` - Commits `CHANGELOG.md` and `AssemblyInfo.fs` with the release notes in the commit body, pushes the commit, and pushes a git tag for the version. It runs only on the `master` branch.
 - `GitHubRelease` - Publishes a [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) with the release notes and the NuGet packages. It runs only on CI.
