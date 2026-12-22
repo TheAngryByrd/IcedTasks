@@ -170,6 +170,36 @@ let rec guardedBad n : CancellableTask<int> =
                 return result + 1
         }
 
+let rec guardedTry n : CancellableTask<int> =
+    try
+        tailCallCancellableTask { if n = 0 then return 1 else return! guardedTry (n - 1) }
+    with _ ->
+        tailCallCancellableTask { return 0 }
+
+let rec guardedTryBad n : CancellableTask<int> =
+    try
+        tailCallCancellableTask {
+            if n = 0 then
+                return 1
+            else
+                let! result = guardedTryBad (n - 1)
+                return result + 1
+        }
+    with _ ->
+        tailCallCancellableTask { return 0 }
+
+let rec guardedFinallyBad n : CancellableTask<int> =
+    try
+        tailCallCancellableTask {
+            if n = 0 then
+                return 1
+            else
+                let! result = guardedFinallyBad (n - 1)
+                return result + 1
+        }
+    finally
+        ignore n
+
 do
     let rec initLoop n : CancellableTask<int> =
         tailCallCancellableTask {
@@ -181,6 +211,28 @@ do
         }
 
     ignore initLoop
+
+type DerivedState() =
+    inherit IcedTasks.CancellableTasks.TailCallCancellableTaskBuilder()
+
+let derivedStateBuilder = DerivedState()
+
+let rec derivedState n : CancellableTask<int> =
+    derivedStateBuilder { if n = 0 then return 1 else return! derivedState (n - 1) }
+
+type CustomRun() =
+    inherit IcedTasks.CancellableTasks.TailCallCancellableTaskBuilder()
+
+    [<NoDynamicInvocation>]
+    member inline _.Run
+        (code: CancellableTaskBase.CancellableTaskBaseCode<'T, 'T, TailCallMethodBuilder<'T>>)
+        : CancellableTask<'T> =
+        IcedTasks.CancellableTasks.CancellableTaskBuilder.tailCallCancellableTask.Run code
+
+let customRunBuilder = CustomRun()
+
+let rec customRun n : CancellableTask<int> =
+    customRunBuilder { if n = 0 then return 1 else return! customRun (n - 1) }
 
 #if RUNTIME_ASYNC
 type Derived() =

@@ -12,7 +12,7 @@ module TailCalls =
     type private Builder =
         | StateMachine
         | RuntimeAsync
-        | DerivedRuntime
+        | Derived
 
     type private Position =
         | Result
@@ -26,46 +26,45 @@ module TailCalls =
         ForwardedBy: Builder option
     }
 
-    [<Literal>]
-    let private RuntimeName =
-        "IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks.RuntimeTailCallCancellableTaskBuilder"
-
-    let private builder (memberInfo: Symbol) =
+    let private builderEntity (entity: FSharpEntity) =
         if
-            memberInfo.Assembly.SimpleName
+            entity.Assembly.SimpleName
             <> "IcedTasks"
         then
             None
         else
-            match
-                memberInfo.ApparentEnclosingEntity
-                |> Option.bind (fun e -> e.TryFullName)
-            with
+            match entity.TryFullName with
             | Some "IcedTasks.CancellableTasks.TailCallCancellableTaskBuilder" -> Some StateMachine
-            | Some RuntimeName -> Some RuntimeAsync
+            | Some "IcedTasks.Polyfill.RuntimeTask.RuntimeCancellableTasks.RuntimeTailCallCancellableTaskBuilder" ->
+                Some RuntimeAsync
             | _ -> None
+
+    let private builder (memberInfo: Symbol) =
+        memberInfo.ApparentEnclosingEntity
+        |> Option.bind builderEntity
+
+    let rec private inheritsBuilder (entity: FSharpEntity) =
+        match entity.BaseType with
+        | Some parent when parent.HasTypeDefinition ->
+            (builderEntity parent.TypeDefinition).IsSome
+            || inheritsBuilder parent.TypeDefinition
+        | _ -> false
+
+    let private resolve run (instance: FSharpExpr) =
+        let receiver = instance.Type.StripAbbreviations()
+
+        if
+            receiver.HasTypeDefinition
+            && inheritsBuilder receiver.TypeDefinition
+        then
+            Some Derived
+        else
+            builder run
 
     type private FunctionInfo = {
         Builders: Set<Builder>
         Edges: ResizeArray<Edge>
     }
-
-    let private receiver (instance: FSharpExpr) =
-        let t = instance.Type.StripAbbreviations()
-
-        if t.HasTypeDefinition then
-            t.TypeDefinition.TryFullName
-        else
-            None
-
-    let private resolve run instance =
-        match builder run with
-        | Some RuntimeAsync when
-            receiver instance
-            <> Some RuntimeName
-            ->
-            Some DerivedRuntime
-        | kind -> kind
 
     let private inspectBinding (bindings: Queue<Symbol option * FSharpExpr>) body =
         let mutable builders = Set.empty
@@ -113,6 +112,12 @@ module TailCalls =
 
                 for _, target in targets do
                     visit Result target
+            | TryWith(body, _, _, _, handler, _, _) when position = Result ->
+                visit Result body
+                visit Result handler
+            | TryFinally(body, cleanup, _, _) when position = Result ->
+                visit Result body
+                visit Other cleanup
             | Sequential(first, last) when position = Result ->
                 visit Other first
                 visit Result last
@@ -225,8 +230,9 @@ module TailCalls =
     let private warning (info: FunctionInfo) (target: FunctionInfo) edge =
         let guidance =
             match edge.ForwardedBy with
-            | _ when info.Builders.Contains DerivedRuntime ->
-                Some "Use the exact runtime builder type. A derived builder awaits the call."
+            | _ when info.Builders.Contains Derived ->
+                Some
+                    "Use the built-in tailCallCancellableTask builder. A derived builder awaits the call."
             | Some kind when
                 target.Builders = Set.singleton kind
                 && target.Builders = info.Builders

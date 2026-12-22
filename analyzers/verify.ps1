@@ -6,14 +6,20 @@ try {
     dotnet build IcedTasks.Analyzers -c Release
     if ($LASTEXITCODE) { throw 'Analyzer build failed.' }
 
-    foreach ($runtime in 'false','true') {
-        dotnet build tests/Cases.fsproj -c Release -p:RuntimeAsync=$runtime
-        if ($LASTEXITCODE) { throw "Consumer build failed for RuntimeAsync=$runtime." }
+    dotnet build tests/Cases.fsproj -c Release
+    if ($LASTEXITCODE) { throw 'Consumer build failed.' }
 
-        $report = Join-Path 'tests/obj' "cases-$runtime-$([guid]::NewGuid()).sarif"
-        dotnet tool run fsharp-analyzers -- --project tests/Cases.fsproj --property RuntimeAsync=$runtime --property Configuration=Release --analyzers-path IcedTasks.Analyzers/bin/Release/net10.0 --fail-on-type-errors --report $report
-        if ($LASTEXITCODE) { throw "Analyzer run failed for RuntimeAsync=$runtime." }
+    $runs = 'net10.0','net11.0' | ForEach-Object -Parallel {
+        Set-Location $using:PSScriptRoot
+        $report = Join-Path 'tests/obj' "cases-$_-$([guid]::NewGuid()).sarif"
+        $output = dotnet tool run fsharp-analyzers -- --project tests/Cases.fsproj --property TargetFramework=$_ --property Configuration=Release --analyzers-path IcedTasks.Analyzers/bin/Release/net10.0 --fail-on-type-errors --report $report 2>&1
+        [pscustomobject]@{ Framework = $_; Report = $report; ExitCode = $LASTEXITCODE; Output = $output }
+    }
 
+    foreach ($run in $runs) {
+        $run.Output | Out-Host
+        if ($run.ExitCode) { throw "Analyzer run failed for $($run.Framework)." }
+        $report = $run.Report
         $expected = @{
             remainingWork = 'let! rest = remainingWork'
             wrapped = 'return! CancellableTask.map id (wrapped'
@@ -28,9 +34,13 @@ try {
             mixedPaths = 'let! x = mixedPaths'
             outside = 'let! value = outside'
             guardedBad = 'let! result = guardedBad'
+            guardedTryBad = 'let! result = guardedTryBad'
+            guardedFinallyBad = 'let! result = guardedFinallyBad'
             initLoop = 'let! result = initLoop'
+            derivedState = 'return! derivedState'
+            customRun = 'return! customRun'
         }
-        if ($runtime -eq 'true') {
+        if ($run.Framework -eq 'net11.0') {
             $expected.runtime = 'return! runtime'
             $expected.state = 'return! state'
             $expected.derived = 'return! derived'
