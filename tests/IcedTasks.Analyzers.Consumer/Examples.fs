@@ -387,3 +387,47 @@ let rec ordinaryBranch n : CancellableTask<int> =
         cancellableTask { return! ordinaryBranch (n - 1) } // ICED001: ordinaryBranch
     else
         tailCallCancellableTask { if n <= 0 then return 0 else return! ordinaryBranch (n - 1) }
+
+let rec directInFinally n : CancellableTask<int> =
+    try
+        if n <= 0 then
+            tailCallCancellableTask { return 0 }
+        else
+            directInFinally (n - 1) // ICED001: directInFinally
+    finally
+        ignore n
+
+let rec directInTryWith n : CancellableTask<int> =
+    try
+        if n <= 0 then
+            tailCallCancellableTask { return 0 }
+        else
+            directInTryWith (n - 1) // ICED001: directInTryWith
+    with _ ->
+        tailCallCancellableTask { return 1 }
+
+let rec directInHandler n : CancellableTask<int> =
+    try
+        if n > 0 then
+            invalidArg "n" "positive"
+
+        tailCallCancellableTask { return 0 }
+    with _ ->
+        directInHandler (n - 1) // ICED001: directInHandler
+
+let rec directAfterUse n : CancellableTask<int> =
+    use scope = new System.IO.MemoryStream()
+
+    if n <= 0 then
+        tailCallCancellableTask { return 0 }
+    else
+        directAfterUse (n - 1) // ICED001: directAfterUse
+
+let rec lazyLoop n : CancellableTask<int> =
+    tailCallCancellableTask { if n <= 0 then return 0 else return! protectedStep n }
+
+and protectedStep n : CancellableTask<int> =
+    try
+        lazyLoop (n - 1)
+    finally
+        ignore n

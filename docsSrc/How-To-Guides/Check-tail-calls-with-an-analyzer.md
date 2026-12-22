@@ -84,6 +84,7 @@ The message gives one of these corrections:
 - Pass the unstarted call directly to `return!`. A started task, a wrapper such as `CancellableTask.map`, or work after the call prevents a tail call.
 - Use the same `tailCallCancellableTask` builder in all functions of the cycle.
 - Use the built-in builder. A subclass of the builder awaits each call.
+- Move the recursive call out of `try` or `use`. This applies to a function that calls itself directly in a `try` or after a `use`, outside a computation expression. The function runs its cleanup only after that call returns.
 
 Do not remove cleanup that you need. If you cannot move the cleanup out of the recursion, use a `while` loop.
 

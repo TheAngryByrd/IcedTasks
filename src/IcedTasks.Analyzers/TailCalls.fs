@@ -16,6 +16,7 @@ module TailCalls =
 
     type private Position =
         | Result
+        | ProtectedResult
         | Outside
         | Body of Builder
         | Argument of Builder
@@ -23,6 +24,7 @@ module TailCalls =
 
     type private CallKind =
         | Returned
+        | ReturnedFromTry
         | Forwarded of Builder
         | Awaited
 
@@ -92,6 +94,7 @@ module TailCalls =
             let inner =
                 match position with
                 | Result
+                | ProtectedResult
                 | Outside -> Outside
                 | Body _ -> position
                 | Argument _
@@ -104,14 +107,20 @@ module TailCalls =
                     Kind =
                         match position with
                         | Result -> Returned
+                        | ProtectedResult -> ReturnedFromTry
                         | Argument kind -> Forwarded kind
                         | _ -> Awaited
                     InComputation =
                         match position with
                         | Result
+                        | ProtectedResult
                         | Outside -> false
                         | _ -> true
                 }
+
+            let returnsResult =
+                position = Result
+                || position = ProtectedResult
 
             match expr with
             | LetRec(locals, rest) ->
@@ -122,32 +131,32 @@ module TailCalls =
             | Let((_, value, _), rest) ->
                 visit inner value
                 visit position rest
-            | Lambda(_, rest) when position = Result -> visit Result rest
-            | IfThenElse(condition, left, right) when position = Result ->
+            | Lambda(_, rest) when returnsResult -> visit position rest
+            | IfThenElse(condition, left, right) when returnsResult ->
                 visit Outside condition
-                visit Result left
-                visit Result right
-            | DecisionTree(decision, targets) when position = Result ->
+                visit position left
+                visit position right
+            | DecisionTree(decision, targets) when returnsResult ->
                 visit Outside decision
 
                 for _, target in targets do
-                    visit Result target
-            | TryWith(body, _, _, _, handler, _, _) when position = Result ->
-                visit Result body
-                visit Result handler
-            | TryFinally(body, cleanup, _, _) when position = Result ->
-                visit Result body
+                    visit position target
+            | TryWith(body, _, _, _, handler, _, _) when returnsResult ->
+                visit ProtectedResult body
+                visit ProtectedResult handler
+            | TryFinally(body, cleanup, _, _) when returnsResult ->
+                visit ProtectedResult body
                 visit Outside cleanup
-            | Sequential(first, last) when position = Result ->
+            | Sequential(first, last) when returnsResult ->
                 visit Outside first
-                visit Result last
+                visit position last
             | Application(Lambda(_, Call(_, run, _, _, [ content ])), _, [ instance ]) when
                 run.CompiledName = "Run"
                 ->
                 visit inner instance
 
                 match position, resolve run instance with
-                | Result, Some(body, result) ->
+                | (Result | ProtectedResult), Some(body, result) ->
                     results <- Set.add result results
                     visit (Body body) content
                 | Argument outer, Some(body, result) when outer = result ->
@@ -217,7 +226,7 @@ module TailCalls =
         for KeyValue(name, info) in functions do
             for edge in info.Edges do
                 match edge.Kind, forwarders.TryGetValue edge.Callee with
-                | Returned, (true, callers) -> callers.Add name
+                | (Returned | ReturnedFromTry), (true, callers) -> callers.Add name
                 | _ -> ()
 
         let pending = Queue<Symbol>(functions.Keys)
@@ -237,7 +246,11 @@ module TailCalls =
 
                     pending.Enqueue forwarder
 
-    let private stronglyConnectedComponents (functions: Dictionary<Symbol, FunctionInfo>) =
+    let private stronglyConnectedComponents
+        includeEdge
+        (functions: Dictionary<Symbol, FunctionInfo>)
+        =
+
         let callers = Dictionary<Symbol, ResizeArray<Symbol>>()
 
         for name in functions.Keys do
@@ -260,7 +273,7 @@ module TailCalls =
 
                     for edge in functions[name].Edges do
                         match callers.TryGetValue edge.Callee with
-                        | true, parents ->
+                        | true, parents when includeEdge edge ->
                             parents.Add name
                             work.Push(edge.Callee, false)
                         | _ -> ()
@@ -280,7 +293,7 @@ module TailCalls =
 
         groups
 
-    let private warning (info: FunctionInfo) (target: FunctionInfo) edge =
+    let private warning (info: FunctionInfo) (target: FunctionInfo) isDirectCycle edge =
         let sameBuilder =
             Some "Use the same tailCallCancellableTask builder throughout the recursive cycle."
 
@@ -290,9 +303,14 @@ module TailCalls =
                 Some
                     "Use the built-in tailCallCancellableTask builder. A derived builder awaits the call."
             | Forwarded kind when target.Results = Set.singleton kind -> None
-            | Returned when target.Results = info.Results -> None
+            | ReturnedFromTry when isDirectCycle ->
+                Some
+                    "Move the recursive call out of try or use. The pending handler or cleanup keeps the caller on the stack."
+            | Returned
+            | ReturnedFromTry when target.Results = info.Results -> None
             | Forwarded _
-            | Returned -> sameBuilder
+            | Returned
+            | ReturnedFromTry -> sameBuilder
             | Awaited ->
                 Some
                     "Pass the unstarted call directly to return! in the computation that the function returns, with no pending work or cleanup."
@@ -310,7 +328,11 @@ module TailCalls =
     let private inspect tree =
         let functions = callGraph tree
         forwardResults functions
-        let groups = stronglyConnectedComponents functions
+        let groups = stronglyConnectedComponents (fun _ -> true) functions
+
+        // These calls run before the function returns its cold computation.
+        let directGroups =
+            stronglyConnectedComponents (fun edge -> not edge.InComputation) functions
 
         [
             for KeyValue(caller, info) in functions do
@@ -321,7 +343,9 @@ module TailCalls =
                     then
                         match groups.TryGetValue edge.Callee with
                         | true, group when group = groups[caller] ->
-                            match warning info functions[edge.Callee] edge with
+                            let isDirectCycle = directGroups[caller] = directGroups[edge.Callee]
+
+                            match warning info functions[edge.Callee] isDirectCycle edge with
                             | Some diagnostic -> yield diagnostic
                             | None -> ()
                         | _ -> ()
