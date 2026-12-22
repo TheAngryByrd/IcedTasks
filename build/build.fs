@@ -832,10 +832,10 @@ let extractAnalyzerPackage () =
     extracted
     </> "analyzers/dotnet/fs"
 
-// The lines of Examples.fs that end with this marker must give a warning. All other lines must give none.
-let analyzerMarker = "// ICED001"
+// A line of Examples.fs that ends with `// ICED001: callee` must give one warning for that callee. All other lines must give none.
+let analyzerMarker = Text.RegularExpressions.Regex @"// ICED001: (\w+)$"
 
-let expectedAnalyzerLines runtimeAsync (source: string[]) =
+let expectedAnalyzerWarnings runtimeAsync (source: string[]) =
     source
     |> Array.indexed
     |> Array.fold
@@ -845,10 +845,10 @@ let expectedAnalyzerLines runtimeAsync (source: string[]) =
             | "#endif" -> true, lines
             | text when
                 included
-                && text.EndsWith analyzerMarker
+                && analyzerMarker.IsMatch text
                 ->
                 included,
-                index + 1
+                (index + 1, analyzerMarker.Match(text).Groups[1].Value)
                 :: lines
             | _ -> included, lines
         )
@@ -856,7 +856,7 @@ let expectedAnalyzerLines runtimeAsync (source: string[]) =
     |> snd
     |> List.rev
 
-let reportedAnalyzerLines (source: string[]) (report: string) =
+let reportedAnalyzerWarnings (report: string) =
     use document = Text.Json.JsonDocument.Parse(IO.File.ReadAllText report)
 
     [
@@ -881,15 +881,11 @@ let reportedAnalyzerLines (source: string[]) (report: string) =
                     result.GetProperty("ruleId").GetString() = "ICED001"
                     && level = "warning"
                     && file.EndsWith "Examples.fs"
-                    && Text.RegularExpressions.Regex.IsMatch(
-                        source[line - 1],
-                        $@"\b%s{Text.RegularExpressions.Regex.Escape callee}\b"
-                    )
 
                 if not isExpected then
                     failwith $"%s{report} contains an unexpected diagnostic: {result}"
 
-                line
+                line, callee
     ]
     |> List.sort
 
@@ -977,8 +973,8 @@ let testAnalyzerPackage ctx =
             failwith
                 $"The analyzer failed on %s{targetFramework} with exit code %d{result.ExitCode}.%s{Environment.NewLine}%s{result.Result.Output}%s{result.Result.Error}"
 
-        let expected = expectedAnalyzerLines (targetFramework = "net11.0") source
-        let reported = reportedAnalyzerLines source report
+        let expected = expectedAnalyzerWarnings (targetFramework = "net11.0") source
+        let reported = reportedAnalyzerWarnings report
 
         if
             reported
@@ -988,7 +984,7 @@ let testAnalyzerPackage ctx =
             let extra = List.except expected reported
 
             failwith
-                $"ICED001 on %s{targetFramework}: missing on lines %A{missing}, unexpected on lines %A{extra}, %d{reported.Length} reported, %d{expected.Length} expected."
+                $"ICED001 on %s{targetFramework}: missing %A{missing}, unexpected %A{extra}, %d{reported.Length} reported, %d{expected.Length} expected."
 
         Trace.log
             $"Analyzer package: %d{reported.Length} expected ICED001 warnings on %s{targetFramework}"
@@ -999,10 +995,11 @@ let publishToNuget _ =
     DotNet.nugetPush
         (fun c -> {
             c with
-                Common = {
-                    c.Common with
-                        WorkingDirectory = distDir
-                }
+                Common =
+                    c.Common
+                    |> DotNet.Options.withWorkingDirectory distDir
+                    // A retry after a partial push must push only the missing package.
+                    |> DotNet.Options.withAdditionalArgs [ "--skip-duplicate" ]
                 PushParams = {
                     c.PushParams with
                         Source = Some publishUrl

@@ -23,7 +23,7 @@ This package contains F# analyzers for [IcedTasks](https://www.nuget.org/package
 
    ```xml
    <Target Name="CheckTailCalls">
-     <Exec Command="dotnet tool run fsharp-analyzers -- --project &quot;$(MSBuildProjectFullPath)&quot; --analyzers-path &quot;$(PkgIcedTasks_Analyzers)/analyzers/dotnet/fs&quot; --fail-on-type-errors --treat-as-error ICED001" />
+     <Exec Command="dotnet tool run fsharp-analyzers -- --project &quot;$(MSBuildProjectFullPath)&quot; --analyzers-path &quot;$(PkgIcedTasks_Analyzers)/analyzers/dotnet/fs&quot; --property TargetFramework=$(TargetFramework) --fail-on-type-errors --treat-as-error ICED001" />
    </Target>
    ```
 
@@ -32,5 +32,7 @@ This package contains F# analyzers for [IcedTasks](https://www.nuget.org/package
    ```sh
    dotnet build -t:CheckTailCalls
    ```
+
+   If the project has more than one target framework, select one, for example `dotnet build -f net10.0 -t:CheckTailCalls`.
 
 See [Check tail calls with an analyzer](https://www.jimmybyrd.me/IcedTasks/How-To-Guides/Check-tail-calls-with-an-analyzer.html) for the warnings, the options, and the limits.

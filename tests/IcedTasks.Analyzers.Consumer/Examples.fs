@@ -21,7 +21,7 @@ let rec remainingWork n : CancellableTask<int> =
         if n = 0 then
             return 0
         else
-            let! rest = remainingWork (n - 1) // ICED001
+            let! rest = remainingWork (n - 1) // ICED001: remainingWork
             return rest + 1
     }
 
@@ -30,7 +30,7 @@ let rec wrapped n : CancellableTask<int> =
         if n = 0 then
             return 0
         else
-            return! CancellableTask.map id (wrapped (n - 1)) // ICED001
+            return! CancellableTask.map id (wrapped (n - 1)) // ICED001: wrapped
     }
 
 let rec cleanup n : CancellableTask<int> =
@@ -39,7 +39,7 @@ let rec cleanup n : CancellableTask<int> =
             return 0
         else
             try
-                return! cleanup (n - 1) // ICED001
+                return! cleanup (n - 1) // ICED001: cleanup
             finally
                 ignore n
     }
@@ -49,7 +49,7 @@ let rec started n : CancellableTask<int> =
         if n = 0 then
             return 0
         else
-            return! started (n - 1) CancellationToken.None // ICED001
+            return! started (n - 1) CancellationToken.None // ICED001: started
     }
 
 let rec first n : CancellableTask<int> =
@@ -57,12 +57,12 @@ let rec first n : CancellableTask<int> =
 
 and second n : CancellableTask<int> =
     tailCallCancellableTask {
-        let! result = first n // ICED001
+        let! result = first n // ICED001: first
         return result + 1
     }
 
 let rec mixed n : CancellableTask<int> =
-    tailCallCancellableTask { if n = 0 then return 0 else return! ordinary (n - 1) } // ICED001
+    tailCallCancellableTask { if n = 0 then return 0 else return! ordinary (n - 1) } // ICED001: ordinary
 
 and ordinary n : CancellableTask<int> = cancellableTask { return! mixed n }
 
@@ -93,7 +93,7 @@ let localBad n =
             if i = 0 then
                 return 1
             else
-                let! x = count (i - 1) // ICED001
+                let! x = count (i - 1) // ICED001: count
                 return 1 + x
         }
 
@@ -104,7 +104,7 @@ let rec nested n : CancellableTask<int> =
         if n = 0 then
             return 0
         else
-            let! value = tailCallCancellableTask { return! nested (n - 1) } // ICED001
+            let! value = tailCallCancellableTask { return! nested (n - 1) } // ICED001: nested
             return value + 1
     }
 
@@ -119,11 +119,11 @@ let rec forwarded n : CancellableTask<int> =
 #if RUNTIME_ASYNC
 let rec state n : CancellableTask<int> =
     IcedTasks.CancellableTasks.CancellableTaskBuilder.tailCallCancellableTask {
-        if n = 0 then return 0 else return! runtime (n - 1) // ICED001
+        if n = 0 then return 0 else return! runtime (n - 1) // ICED001: runtime
     }
 
 and runtime n : CancellableTask<int> =
-    tailCallCancellableTask { return! state n } // ICED001
+    tailCallCancellableTask { return! state n } // ICED001: state
 #endif
 
 let rec outside n : CancellableTask<int> =
@@ -131,7 +131,7 @@ let rec outside n : CancellableTask<int> =
         tailCallCancellableTask { return 0 }
     else
         tailCallCancellableTask {
-            let! value = outside (n - 1) // ICED001
+            let! value = outside (n - 1) // ICED001: outside
             return value + 1
         }
 
@@ -166,7 +166,7 @@ let rec guardedBad n : CancellableTask<int> =
             if n = 0 then
                 return 1
             else
-                let! result = guardedBad (n - 1) // ICED001
+                let! result = guardedBad (n - 1) // ICED001: guardedBad
                 return result + 1
         }
 
@@ -182,7 +182,7 @@ let rec guardedTryBad n : CancellableTask<int> =
             if n = 0 then
                 return 1
             else
-                let! result = guardedTryBad (n - 1) // ICED001
+                let! result = guardedTryBad (n - 1) // ICED001: guardedTryBad
                 return result + 1
         }
     with _ ->
@@ -194,7 +194,7 @@ let rec guardedFinallyBad n : CancellableTask<int> =
             if n = 0 then
                 return 1
             else
-                let! result = guardedFinallyBad (n - 1) // ICED001
+                let! result = guardedFinallyBad (n - 1) // ICED001: guardedFinallyBad
                 return result + 1
         }
     finally
@@ -206,7 +206,7 @@ do
             if n = 0 then
                 return 1
             else
-                let! result = initLoop (n - 1) // ICED001
+                let! result = initLoop (n - 1) // ICED001: initLoop
                 return result + 1
         }
 
@@ -218,7 +218,7 @@ type DerivedState() =
 let derivedStateBuilder = DerivedState()
 
 let rec derivedState n : CancellableTask<int> =
-    derivedStateBuilder { if n = 0 then return 1 else return! derivedState (n - 1) } // ICED001
+    derivedStateBuilder { if n = 0 then return 1 else return! derivedState (n - 1) } // ICED001: derivedState
 
 type CustomRun() =
     inherit IcedTasks.CancellableTasks.TailCallCancellableTaskBuilder()
@@ -232,7 +232,7 @@ type CustomRun() =
 let customRunBuilder = CustomRun()
 
 let rec customRun n : CancellableTask<int> =
-    customRunBuilder { if n = 0 then return 1 else return! customRun (n - 1) } // ICED001
+    customRunBuilder { if n = 0 then return 1 else return! customRun (n - 1) } // ICED001: customRun
 
 #if RUNTIME_ASYNC
 type Derived() =
@@ -241,7 +241,7 @@ type Derived() =
 let derivedBuilder = Derived()
 
 let rec derived n : CancellableTask<int> =
-    derivedBuilder { if n = 0 then return 1 else return! derived (n - 1) } // ICED001
+    derivedBuilder { if n = 0 then return 1 else return! derived (n - 1) } // ICED001: derived
 #endif
 
 let rec afterYield n : CancellableTask<int> =
@@ -256,13 +256,13 @@ let rec afterYield n : CancellableTask<int> =
 let rec resource n : CancellableTask<int> =
     tailCallCancellableTask {
         use scope = new System.IO.MemoryStream()
-        if n = 0 then return 1 else return! resource (n - 1) // ICED001
+        if n = 0 then return 1 else return! resource (n - 1) // ICED001: resource
     }
 
 let rec handler n : CancellableTask<int> =
     tailCallCancellableTask {
         try
-            if n = 0 then return 1 else return! handler (n - 1) // ICED001
+            if n = 0 then return 1 else return! handler (n - 1) // ICED001: handler
         with _ ->
             return 0
     }
@@ -274,14 +274,14 @@ let rec mixedPaths n : CancellableTask<int> =
         elif n % 2 = 0 then
             return! mixedPaths (n - 1)
         else
-            let! x = mixedPaths (n - 1) // ICED001
+            let! x = mixedPaths (n - 1) // ICED001: mixedPaths
             return x + 1
     }
 
 let rec wrappedResult n : CancellableTask<int> =
     CancellableTask.map
         id
-        (tailCallCancellableTask { if n = 0 then return 0 else return! wrappedResult (n - 1) }) // ICED001
+        (tailCallCancellableTask { if n = 0 then return 0 else return! wrappedResult (n - 1) }) // ICED001: wrappedResult
 
 let rec derivedEnd n : CancellableTask<int> =
     if n = 0 then
@@ -299,7 +299,7 @@ let rec returned n : CancellableTask<int> =
 
 let rec returnsOrdinary n : CancellableTask<int> =
     if n % 2 = 0 then
-        ordinaryStep (n - 1) // ICED001
+        ordinaryStep (n - 1) // ICED001: ordinaryStep
     else
         tailCallCancellableTask { if n < 0 then return 0 else return! returnsOrdinary (n - 1) }
 
@@ -318,7 +318,7 @@ let rec plainWithInner n : CancellableTask<int> =
     }
 
 let rec storedStep n : CancellableTask<int> =
-    let next = tailCallCancellableTask { return! storedStep (n - 1) } // ICED001
+    let next = tailCallCancellableTask { return! storedStep (n - 1) } // ICED001: storedStep
 
     tailCallCancellableTask {
         if n = 0 then
@@ -343,7 +343,7 @@ type Loops() =
             if n = 0 then
                 return 0
             else
-                let! value = this.Pending(n - 1) // ICED001
+                let! value = this.Pending(n - 1) // ICED001: Pending
                 return value + 1
         }
 
@@ -352,7 +352,7 @@ let rec concurrent n : CancellableTask<int> =
         if n <= 0 then
             return 0
         else
-            let! left = concurrent (n - 1) // ICED001
+            let! left = concurrent (n - 1) // ICED001: concurrent
             and! right = tailCallCancellableTask { return 1 }
 
             return
@@ -363,5 +363,27 @@ let rec concurrent n : CancellableTask<int> =
 let rec repeated n : CancellableTask<unit> =
     tailCallCancellableTask {
         for _ in 1..n do
-            do! repeated (n - 1) // ICED001
+            do! repeated (n - 1) // ICED001: repeated
     }
+
+let rec forwardedLoop n : CancellableTask<int> =
+    tailCallCancellableTask { if n <= 0 then return 0 else return! forwardingStep n }
+
+and forwardingStep n : CancellableTask<int> = forwardedLoop (n - 1)
+
+let rec mixedLoop n : CancellableTask<int> =
+    tailCallCancellableTask { if n <= 0 then return 0 else return! mixedStep n }
+
+and mixedStep n : CancellableTask<int> =
+    if n % 2 = 0 then
+        mixedLoop (n - 1)
+    else
+        ordinaryMixedStep (n - 1) // ICED001: ordinaryMixedStep
+
+and ordinaryMixedStep n : CancellableTask<int> = cancellableTask { return! mixedLoop n }
+
+let rec ordinaryBranch n : CancellableTask<int> =
+    if n % 2 = 0 then
+        cancellableTask { return! ordinaryBranch (n - 1) } // ICED001: ordinaryBranch
+    else
+        tailCallCancellableTask { if n <= 0 then return 0 else return! ordinaryBranch (n - 1) }

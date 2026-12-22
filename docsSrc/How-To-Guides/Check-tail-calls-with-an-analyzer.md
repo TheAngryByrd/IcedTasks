@@ -31,7 +31,7 @@ dotnet tool install fsharp-analyzers --version 0.43.0
 
 ```xml
 <Target Name="CheckTailCalls">
-  <Exec Command="dotnet tool run fsharp-analyzers -- --project &quot;$(MSBuildProjectFullPath)&quot; --analyzers-path &quot;$(PkgIcedTasks_Analyzers)/analyzers/dotnet/fs&quot; --fail-on-type-errors --treat-as-error ICED001" />
+  <Exec Command="dotnet tool run fsharp-analyzers -- --project &quot;$(MSBuildProjectFullPath)&quot; --analyzers-path &quot;$(PkgIcedTasks_Analyzers)/analyzers/dotnet/fs&quot; --property TargetFramework=$(TargetFramework) --fail-on-type-errors --treat-as-error ICED001" />
 </Target>
 ```
 
@@ -46,7 +46,11 @@ dotnet build -t:CheckTailCalls
 
 `ICED001` is a warning, because the rule also reports some valid calls. The option `--treat-as-error ICED001` makes the command fail. To get warnings only, remove this option.
 
-If the project has more than one target framework, add `--property TargetFramework=net10.0` to the tool command. Select the framework that you want to check.
+If the project has more than one target framework, select one with `-f`. Run the command again for each framework that you want to check.
+
+```sh
+dotnet build -f net10.0 -t:CheckTailCalls
+```
 
 ## 3. Correct a warning
 

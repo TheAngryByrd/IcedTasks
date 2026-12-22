@@ -46,7 +46,7 @@ An empty changelog fails the build.
 
 ## Packages
 
-Each release publishes `IcedTasks` and `IcedTasks.Analyzers` with the same version and release notes. `PublishToNuGet` pushes `dist/*.nupkg`. The nuget.org trusted publishing policy must permit both package IDs. `IcedTasks.Analyzers` pins `FSharp.Analyzers.SDK` 0.43.0, and a consumer needs the `fsharp-analyzers` tool with the same major and minor version. An upgrade of the SDK is a breaking change for consumers of the analyzer. Update the tool version in the package README, the docs page, and `tests/IcedTasks.Analyzers.Consumer/.config/dotnet-tools.json` in the same change.
+Each release publishes `IcedTasks` and `IcedTasks.Analyzers` with the same version and release notes. `PublishToNuGet` pushes `dist/*.nupkg`. The nuget.org trusted publishing policy must permit both package IDs. The push uses `--skip-duplicate`, so a retry of the publish workflow pushes only the packages that nuget.org does not have. `IcedTasks.Analyzers` pins `FSharp.Analyzers.SDK` 0.43.0, and a consumer needs the `fsharp-analyzers` tool with the same major and minor version. An upgrade of the SDK is a breaking change for consumers of the analyzer. Update the tool version in the package README, the docs page, and `tests/IcedTasks.Analyzers.Consumer/.config/dotnet-tools.json` in the same change.
 
 `README.md` "Releasing" describes the same flow for maintainers.
 

@@ -296,7 +296,7 @@ The default target is `TestAnalyzerPackage`. It runs `Clean`, `DotnetRestore`, `
 - `WatchTests` - Runs [dotnet watch](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-watch) test on each test project.
 - `GenerateAssemblyInfo` - Generates `AssemblyInfo.fs` for the source projects.
 - `DotnetPack` - Runs [dotnet pack](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-pack) and writes the packages to `dist/`.
-- `TestAnalyzerPackage` - Runs the analyzer from the packed `IcedTasks.Analyzers` package on `tests/IcedTasks.Analyzers.Consumer`. It fails if the `ICED001` warnings differ from the `// ICED001` markers in `Examples.fs`.
+- `TestAnalyzerPackage` - Runs the analyzer from the packed `IcedTasks.Analyzers` package on `tests/IcedTasks.Analyzers.Consumer`. It fails if the `ICED001` warnings differ from the `// ICED001: callee` markers in `Examples.fs`.
 - `PublishToNuGet` - Pushes the packages in `dist/` to NuGet with `dotnet nuget push`. It runs only on CI.
 - `GitRelease` - Commits `CHANGELOG.md` and `AssemblyInfo.fs` with the release notes in the commit body, pushes the commit, and pushes a git tag for the version. It runs only on the `master` branch.
 - `GitHubRelease` - Publishes a [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) with the release notes and the NuGet packages. It runs only on CI.

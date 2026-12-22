@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- [Add the `IcedTasks.Analyzers` package. `ICED001` finds recursive calls that `tailCallCancellableTask` cannot hand over](https://github.com/TheAngryByrd/IcedTasks/pull/PRNUM) - Credits @TheAngryByrd
+- [Add the `IcedTasks.Analyzers` package. `ICED001` finds recursive calls that `tailCallCancellableTask` cannot hand over](https://github.com/TheAngryByrd/IcedTasks/pull/92) - Credits @TheAngryByrd
 
 ## [0.12.0-beta003] - 2026-12-17
 

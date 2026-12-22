@@ -207,6 +207,36 @@ module TailCalls =
 
         functions
 
+    /// Adds the results of each callee that a function returns without a computation.
+    let private forwardResults (functions: Dictionary<Symbol, FunctionInfo>) =
+        let forwarders = Dictionary<Symbol, ResizeArray<Symbol>>()
+
+        for name in functions.Keys do
+            forwarders[name] <- ResizeArray()
+
+        for KeyValue(name, info) in functions do
+            for edge in info.Edges do
+                match edge.Kind, forwarders.TryGetValue edge.Callee with
+                | Returned, (true, callers) -> callers.Add name
+                | _ -> ()
+
+        let pending = Queue<Symbol>(functions.Keys)
+
+        while pending.Count > 0 do
+            let name = pending.Dequeue()
+            let results = functions[name].Results
+
+            for forwarder in forwarders[name] do
+                let info = functions[forwarder]
+
+                if not (Set.isSubset results info.Results) then
+                    functions[forwarder] <- {
+                        info with
+                            Results = Set.union results info.Results
+                    }
+
+                    pending.Enqueue forwarder
+
     let private stronglyConnectedComponents (functions: Dictionary<Symbol, FunctionInfo>) =
         let callers = Dictionary<Symbol, ResizeArray<Symbol>>()
 
@@ -279,6 +309,7 @@ module TailCalls =
 
     let private inspect tree =
         let functions = callGraph tree
+        forwardResults functions
         let groups = stronglyConnectedComponents functions
 
         [
