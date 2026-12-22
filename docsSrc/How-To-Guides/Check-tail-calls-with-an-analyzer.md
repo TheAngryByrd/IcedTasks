@@ -11,6 +11,8 @@ The `IcedTasks.Analyzers` package contains the rule `ICED001`. The rule finds a 
 
 The rule checks the state-machine builder and the runtime-async builder. The `IcedTasks` package does not install the analyzer.
 
+The package also contains [rules for other async code](Check-async-code-with-analyzers.html). The same command runs all rules.
+
 ## 1. Install the analyzer
 
 1. Install the .NET 10 runtime or later.

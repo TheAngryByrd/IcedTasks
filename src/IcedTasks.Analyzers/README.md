@@ -2,7 +2,14 @@
 
 This package contains F# analyzers for [IcedTasks](https://www.nuget.org/packages/IcedTasks).
 
-`ICED001` finds a recursive call that `tailCallCancellableTask` possibly cannot hand over. Such a call keeps its caller alive, and a deep recursion can exhaust the stack.
+
+| Rule | Level | Finds |
+|---|---|---|
+| `ICED001` | Warning | A recursive call that `tailCallCancellableTask` possibly cannot hand over. Such a call keeps its caller alive, and a deep recursion can exhaust the stack. |
+| `ICED002` | Warning | A `ValueTask` that the code can consume more than one time |
+| `ICED003` | Info | An `Async` that a `task` expression binds without the cancellation token in scope |
+| `ICED004` | Warning | A cold task that the code ignores and does not start |
+| `ICED005` | Warning | A blocking call, such as `.Result`, in a computation expression |
 
 ## Install
 
@@ -35,4 +42,4 @@ This package contains F# analyzers for [IcedTasks](https://www.nuget.org/package
 
    If the project has more than one target framework, select one, for example `dotnet build -f net10.0 -t:CheckTailCalls`.
 
-See [Check tail calls with an analyzer](https://www.jimmybyrd.me/IcedTasks/How-To-Guides/Check-tail-calls-with-an-analyzer.html) for the warnings, the options, and the limits.
+See [Check tail calls with an analyzer](https://www.jimmybyrd.me/IcedTasks/How-To-Guides/Check-tail-calls-with-an-analyzer.html) for the setup, and [Check async code with analyzers](https://www.jimmybyrd.me/IcedTasks/How-To-Guides/Check-async-code-with-analyzers.html) for the other rules and their limits.

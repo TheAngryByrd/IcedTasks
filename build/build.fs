@@ -832,29 +832,66 @@ let extractAnalyzerPackage () =
     extracted
     </> "analyzers/dotnet/fs"
 
-// A line of Examples.fs that ends with `// ICED001: callee` must give one warning for that callee. All other lines must give none.
-let analyzerMarker = Text.RegularExpressions.Regex @"// ICED001: (\w+)$"
+type AnalyzerWarning = {
+    File: string
+    Line: int
+    Rule: string
+    Name: string
+    Level: string
+}
 
-let expectedAnalyzerWarnings runtimeAsync (source: string[]) =
-    source
+// A line of a consumer file that ends with `// ICED001: name` must give one diagnostic of that rule for that name. Commas separate more than one. All other lines must give none.
+let analyzerMarkers (file: string) (line: string) =
+    let comment = Text.RegularExpressions.Regex.Match(line, @"//\s*(ICED.*)$")
+
+    if not comment.Success then
+        []
+    else
+        [
+            for marker in comment.Groups[1].Value.Split ", " do
+                let parts = Text.RegularExpressions.Regex.Match(marker, @"^(ICED\d{3}): (\w+)$")
+
+                if not parts.Success then
+                    failwith $"%s{file} has an incorrect marker: %s{line}"
+
+                parts.Groups[1].Value, parts.Groups[2].Value
+        ]
+
+let analyzerLevel rule =
+    match rule with
+    | "ICED003" -> "note"
+    | _ -> "warning"
+
+let expectedAnalyzerWarnings runtimeAsync (file: string) =
+    IO.File.ReadAllLines file
     |> Array.indexed
     |> Array.fold
-        (fun (included, lines) (index, line) ->
+        (fun (included, warnings) (index, line) ->
             match line.Trim() with
-            | "#if RUNTIME_ASYNC" -> runtimeAsync, lines
-            | "#endif" -> true, lines
-            | text when
-                included
-                && analyzerMarker.IsMatch text
+            | "#if RUNTIME_ASYNC" -> runtimeAsync, warnings
+            | "#endif" -> true, warnings
+            | directive when
+                directive.StartsWith "#if"
+                || directive.StartsWith "#el"
                 ->
+                failwith $"%s{file} has a directive that the test does not read: %s{directive}"
+            | _ when included ->
                 included,
-                (index + 1, analyzerMarker.Match(text).Groups[1].Value)
-                :: lines
-            | _ -> included, lines
+                [
+                    for rule, name in analyzerMarkers file line do
+                        {
+                            File = IO.Path.GetFileName file
+                            Line = index + 1
+                            Rule = rule
+                            Name = name
+                            Level = analyzerLevel rule
+                        }
+                ]
+                @ warnings
+            | _ -> included, warnings
         )
         (true, [])
     |> snd
-    |> List.rev
 
 let reportedAnalyzerWarnings (report: string) =
     use document = Text.Json.JsonDocument.Parse(IO.File.ReadAllText report)
@@ -867,25 +904,20 @@ let reportedAnalyzerWarnings (report: string) =
                 let location = result.GetProperty("locations").[0].GetProperty("physicalLocation")
 
                 let file = location.GetProperty("artifactLocation").GetProperty("uri").GetString()
-                let region = location.GetProperty("region")
-                let line = region.GetProperty("startLine").GetInt32()
 
-                let level =
-                    match result.TryGetProperty "level" with
-                    | true, value -> value.GetString()
-                    | _ -> "warning"
-
-                let callee = message.Split('\'').[1]
-
-                let isExpected =
-                    result.GetProperty("ruleId").GetString() = "ICED001"
-                    && level = "warning"
-                    && file.EndsWith "Examples.fs"
-
-                if not isExpected then
-                    failwith $"%s{report} contains an unexpected diagnostic: {result}"
-
-                line, callee
+                {
+                    File = IO.Path.GetFileName file
+                    Line = location.GetProperty("region").GetProperty("startLine").GetInt32()
+                    Rule = result.GetProperty("ruleId").GetString()
+                    Name =
+                        message.Split '\''
+                        |> Array.tryItem 1
+                        |> Option.defaultValue message
+                    Level =
+                        match result.TryGetProperty "level" with
+                        | true, value -> value.GetString()
+                        | _ -> "warning"
+                }
     ]
     |> List.sort
 
@@ -916,11 +948,10 @@ let testAnalyzerPackage ctx =
                 analyzerConsumerProject
         )
 
-    let source =
-        IO.File.ReadAllLines(
-            analyzerConsumerDir
-            </> "Examples.fs"
-        )
+    let sources =
+        !!(analyzerConsumerDir
+           </> "*.fs")
+        |> Seq.toList
 
     let analyze targetFramework =
         async {
@@ -973,21 +1004,44 @@ let testAnalyzerPackage ctx =
             failwith
                 $"The analyzer failed on %s{targetFramework} with exit code %d{result.ExitCode}.%s{Environment.NewLine}%s{result.Result.Output}%s{result.Result.Error}"
 
-        let expected = expectedAnalyzerWarnings (targetFramework = "net11.0") source
+        let expected =
+            sources
+            |> List.collect (expectedAnalyzerWarnings (targetFramework = "net11.0"))
+            |> List.sort
+
         let reported = reportedAnalyzerWarnings report
 
         if
             reported
             <> expected
         then
-            let missing = List.except reported expected
-            let extra = List.except expected reported
+            // Keeps duplicates, which List.except removes.
+            let subtract other warnings =
+                List.fold
+                    (fun rest warning ->
+                        match List.tryFindIndex ((=) warning) rest with
+                        | Some index -> List.removeAt index rest
+                        | None -> rest
+                    )
+                    warnings
+                    other
 
-            failwith
-                $"ICED001 on %s{targetFramework}: missing %A{missing}, unexpected %A{extra}, %d{reported.Length} reported, %d{expected.Length} expected."
+            let describe title warnings = [
+                for warning in warnings do
+                    $"%s{title}: %s{warning.File}(%d{warning.Line}) %s{warning.Level} %s{warning.Rule} %s{warning.Name}"
+            ]
+
+            [
+                $"The analyzer package gave incorrect diagnostics on %s{targetFramework}."
+                yield! describe "Missing" (subtract reported expected)
+                yield! describe "Unexpected" (subtract expected reported)
+                $"%d{reported.Length} reported, %d{expected.Length} expected."
+            ]
+            |> String.concat Environment.NewLine
+            |> failwith
 
         Trace.log
-            $"Analyzer package: %d{reported.Length} expected ICED001 warnings on %s{targetFramework}"
+            $"Analyzer package: %d{reported.Length} expected diagnostics on %s{targetFramework}"
 
 let publishToNuget _ =
     allPublishChecks ()

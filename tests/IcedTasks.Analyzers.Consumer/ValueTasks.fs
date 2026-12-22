@@ -1,0 +1,469 @@
+module ValueTaskExamples
+
+open System
+open System.Threading
+open System.Threading.Tasks
+open IcedTasks
+
+#if RUNTIME_ASYNC
+open IcedTasks.Polyfill.RuntimeTask
+#endif
+
+let twice (source: unit -> ValueTask<int>) =
+    task {
+        let pending = source ()
+        let! a = pending
+        let! b = pending // ICED002: pending
+        return a + b
+    }
+
+let twiceFSharpCore (pending: ValueTask<int>) =
+    Microsoft.FSharp.Control.TaskBuilder.task {
+        let! a = pending
+        let! b = pending // ICED002: pending
+        return a + b
+    }
+
+let bindAndReturn (pending: ValueTask<int>) =
+    cancellableTask {
+        let! _ = pending
+        return! pending // ICED002: pending
+    }
+
+let unitTwice (pending: ValueTask) =
+    valueTask {
+        do! pending
+        do! pending // ICED002: pending
+    }
+
+let inAsync (pending: ValueTask<int>) =
+    async {
+        let! a =
+            pending.AsTask()
+            |> Async.AwaitTask
+
+        return
+            a
+            + pending.Result // ICED002: pending, ICED005: Result
+    }
+
+let members (first: ValueTask<int>) (second: ValueTask<int>) (third: ValueTask<int>) =
+    let task = first.AsTask()
+    let awaiter = second.GetAwaiter()
+    let kept = third.Preserve()
+
+    [
+        first.Result // ICED002: first
+        second.Result // ICED002: second
+        third.Result // ICED002: third
+        task.Result
+        awaiter.GetResult()
+        kept.Result
+        kept.Result
+    ]
+
+let configured (pending: ValueTask<int>) =
+    task {
+        let! a = pending.ConfigureAwait false
+        let! b = pending // ICED002: pending
+        return a + b
+    }
+
+let whenAny (pending: ValueTask<int>) =
+    task {
+        let! _ = Task.WhenAny(pending.AsTask(), Task.FromResult 0)
+        return pending.Result // ICED002: pending, ICED005: Result
+    }
+
+let loop (pending: ValueTask<int>) =
+    task {
+        let mutable total = 0
+
+        while total < 3 do
+            let! next = pending // ICED002: pending
+
+            total <-
+                total
+                + next
+
+        return total
+    }
+
+let forLoop (pending: ValueTask<int>) =
+    task {
+        for _ in
+            [
+                1
+                2
+            ] do
+            let! _ = pending // ICED002: pending
+            ()
+    }
+
+let plainLoop (pending: ValueTask<int>) =
+    let mutable total = 0
+
+    for _ in 1..2 do
+        total <-
+            total
+            + pending.Result // ICED002: pending
+
+    total
+
+let afterBranch flag (pending: ValueTask<int>) =
+    task {
+        let mutable total = 0
+
+        if flag then
+            let! first = pending
+            total <- first
+
+        let! last = pending // ICED002: pending
+
+        return
+            total
+            + last
+    }
+
+let inHandler (pending: ValueTask<int>) =
+    task {
+        try
+            return! pending
+        with _ ->
+            return! pending // ICED002: pending
+    }
+
+let nestedHot (pending: ValueTask<int>) =
+    let first = task { return! pending }
+    let second = task { return! pending } // ICED002: pending
+    first, second
+
+let nestedCold (pending: ValueTask<int>) =
+    task {
+        let! first = pending
+        let! second = coldTask { return! pending } // ICED002: pending
+
+        return
+            first
+            + second
+    }
+
+let both (pending: ValueTask<int>) =
+    task {
+        let! a = pending
+        and! b = pending // ICED002: pending
+        return a + b
+    }
+
+let onceInEachBranch flag (pending: ValueTask<int>) =
+    task { if flag then return! pending else return! pending }
+
+let onceInEachCase value (pending: ValueTask<int>) =
+    cancellableTask {
+        match value with
+        | Some extra ->
+            let! a = pending
+            return a + extra
+        | None -> return! pending
+    }
+
+let fastPath (pending: ValueTask<int>) =
+    task {
+        if pending.IsCompletedSuccessfully then
+            return pending.Result
+        else
+            return! pending
+    }
+
+let converted (pending: ValueTask<int>) =
+    task {
+        let shared = pending.AsTask()
+        let! a = shared
+        let! b = shared
+        return a + b
+    }
+
+let preserved (source: ValueTask<int>) =
+    task {
+        let shared = source.Preserve()
+        let! a = shared
+        let! b = shared
+        return a + b
+    }
+
+let cancellable (work: CancellableValueTask<int>) =
+    cancellableTask {
+        let! a = work
+        let! b = work
+        return a + b
+    }
+
+let newInEachPass (source: unit -> ValueTask<bool>) =
+    task {
+        for _ in
+            [
+                1
+                2
+            ] do
+            let pending = source ()
+            let! _ = pending
+            ()
+
+        let mutable go = true
+
+        while go do
+            let! next = source ()
+            go <- next
+    }
+
+let eachElement (items: ValueTask<int> list) =
+    task {
+        for item in items do
+            let! _ = item
+            ()
+    }
+
+let assignedAgain (source: unit -> ValueTask<bool>) =
+    let mutable pending = source ()
+
+    while pending.Result do
+        pending <- source ()
+
+let assignedAfterUse (source: unit -> ValueTask<int>) =
+    let mutable pending = source ()
+    let first = pending.Result
+    pending <- source ()
+
+    first
+    + pending.Result
+
+let oneOfTwoFunctions flag (pending: ValueTask<int>) =
+    let direct () = pending.Result
+    let started () = pending.AsTask().Result
+    if flag then direct () else started ()
+
+let shadowed (pending: ValueTask<int>) (other: ValueTask<int>) =
+    task {
+        let! a = pending
+        let pending = other
+        let! b = pending
+        return a + b
+    }
+
+type Reader() =
+    member _.Twice(source: ValueTask<int>) =
+        source.Result
+        + source.Result // ICED002: source
+
+    member _.Once(source: ValueTask<int>) = source.Result
+
+let assignedInEachBranch flag (source: unit -> ValueTask<int>) =
+    let mutable pending = source ()
+    let first = pending.Result
+
+    if flag then pending <- source () else pending <- source ()
+
+    first
+    + pending.Result
+
+let assignedInOneBranch flag (source: unit -> ValueTask<int>) =
+    let mutable pending = source ()
+    let first = pending.Result
+
+    if flag then
+        pending <- source ()
+
+    first
+    + pending.Result // ICED002: pending
+
+let mutableTwice (source: unit -> ValueTask<int>) =
+    let mutable pending = source ()
+
+    pending.Result
+    + pending.Result // ICED002: pending
+
+let preservedThenAssigned (first: ValueTask<int>) (source: unit -> ValueTask<int>) =
+    let mutable pending = first.Preserve()
+
+    let start =
+        pending.Result
+        + pending.Result
+
+    pending <- source ()
+
+    start
+    + pending.Result
+    + pending.Result // ICED002: pending
+
+let assignedThenPreserved (first: ValueTask<int>) (second: ValueTask<int>) =
+    let mutable pending = first
+    let start = pending.Result
+    pending <- second.Preserve()
+
+    start
+    + pending.Result
+    + pending.Result
+
+let preservedFactory (source: unit -> ValueTask<int>) =
+    let pending = (source ()).Preserve()
+
+    pending.Result
+    + pending.Result
+
+let inMatchGuard flag (pending: ValueTask<int>) =
+    match flag with
+    | Some _ when pending.Result > 0 -> 1
+    | None -> pending.Result
+    | _ -> 0
+
+let afterMatchGuard flag (pending: ValueTask<int>) =
+    match flag with
+    | Some _ when pending.Result > 0 -> 1
+    | Some _ -> pending.Result // ICED002: pending
+    | None -> 0
+
+let conditionalOperand flag (first: ValueTask<int>) (second: ValueTask<int>) =
+    task {
+        let! _ = if flag then first else second
+        return! first // ICED002: first
+    }
+
+let listLoop (pending: ValueTask<int>) = [
+    for index in
+        [
+            1
+            2
+        ] do
+        yield
+            index
+            + pending.Result // ICED002: pending
+]
+
+let sequenceLoop (pending: ValueTask<int>) =
+    seq {
+        for _ in
+            [
+                1
+                2
+            ] do
+            yield pending.Result // ICED002: pending
+    }
+
+let sequenceWhile (next: unit -> bool) (pending: ValueTask<int>) =
+    seq {
+        while next () do
+            yield pending.Result // ICED002: pending
+    }
+
+let collectionFunction (pending: ValueTask<int>) =
+    [
+        1
+        2
+    ]
+    |> List.map (fun _ -> pending.Result) // ICED002: pending
+
+let listOfNew (source: unit -> ValueTask<int>) = [
+    for _ in
+        [
+            1
+            2
+        ] do
+        let pending = source ()
+        yield pending.Result
+]
+
+let sequenceOnce (pending: ValueTask<int>) = seq { yield pending.Result }
+
+let mapFunction (items: ValueTask<int> list) =
+    items
+    |> List.map (fun pending -> pending.AsTask())
+
+type IConsumer =
+    abstract Take: ValueTask<int> -> int
+
+let objectInLoop () = [
+    for index in
+        [
+            1
+            2
+        ] do
+        { new IConsumer with
+            member _.Take pending =
+                pending.Result
+                + index
+        }
+]
+
+let oneOfTwoMembers (pending: ValueTask<int>) =
+    { new IConsumer with
+        member _.Take _ = pending.Result
+      interface IDisposable with
+          member _.Dispose() =
+              pending.Result
+              |> ignore
+    }
+
+let oneMember (pending: ValueTask<int>) =
+    { new IConsumer with
+        member _.Take _ =
+            pending.Result
+            + pending.Result // ICED002: pending
+    }
+
+let boundCold (pending: ValueTask<int>) =
+    task {
+        let! first = coldTask { return! pending }
+        let! second = pending // ICED002: pending
+
+        return
+            first
+            + second
+    }
+
+let whileBang (pending: ValueTask<bool>) =
+    task {
+        while! pending do // ICED002: pending
+            ()
+    }
+
+let delegates (pending: ValueTask<int>) =
+    let first = Func<int>(fun () -> pending.Result)
+    let second = Func<int>(fun () -> pending.Result)
+    first, second
+
+let preservedOnOnePath flag (first: ValueTask<int>) (second: ValueTask<int>) =
+    let mutable pending = first.Preserve()
+
+    if flag then
+        pending.Result
+        |> ignore
+    else
+        pending <- second
+
+    pending.Result
+
+let preservedInBothBranches flag (first: ValueTask<int>) (second: ValueTask<int>) =
+    let pending = if flag then first.Preserve() else second.Preserve()
+
+    pending.Result
+    + pending.Result
+
+let preservedInOneBranch flag (first: ValueTask<int>) (second: ValueTask<int>) =
+    let pending = if flag then first.Preserve() else second
+
+    pending.Result
+    + pending.Result // ICED002: pending
+
+[<AbstractClass>]
+type Wrapper(value: int) =
+    member _.Value = value
+    abstract Run: unit -> int
+
+let constructorArgument (pending: ValueTask<int>) =
+    let wrapper =
+        { new Wrapper(pending.Result) with
+            member _.Run() = 0
+        }
+
+    wrapper.Value
+    + pending.Result // ICED002: pending

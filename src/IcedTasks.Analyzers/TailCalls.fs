@@ -203,9 +203,13 @@ module TailCalls =
             | FSharpImplementationFileDeclaration.Entity(_, members) ->
                 for item in members do
                     declarations.Push item
-            | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(name, _, body) ->
+            | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(name, _, body) when
+                TypedTree.canConvert body
+                ->
                 bindings.Enqueue(Some name, body)
-            | FSharpImplementationFileDeclaration.InitAction body -> bindings.Enqueue(None, body)
+            | FSharpImplementationFileDeclaration.InitAction body when TypedTree.canConvert body ->
+                bindings.Enqueue(None, body)
+            | _ -> ()
 
         while bindings.Count > 0 do
             let name, body = bindings.Dequeue()
