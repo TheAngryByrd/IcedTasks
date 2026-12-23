@@ -743,3 +743,142 @@ let preservedAssignmentFails
         value
     with _ ->
         pending.Result // ICED002: pending
+
+let branchThrows isCanceled (pending: ValueTask<int>) =
+    if isCanceled then
+        pending.AsTask()
+        |> ignore
+
+        raise (System.OperationCanceledException())
+
+    pending.Result
+
+let branchFails isCanceled (pending: ValueTask<int>) =
+    task {
+        if isCanceled then
+            pending.AsTask()
+            |> ignore
+
+            failwith "canceled"
+
+        return! pending
+    }
+
+let throwInHandledTry isCanceled (pending: ValueTask<int>) =
+    try
+        if isCanceled then
+            pending.AsTask()
+            |> ignore
+
+            raise (System.OperationCanceledException())
+    with _ ->
+        ()
+
+    pending.Result // ICED002: pending
+
+let handlerReadsAfterThrow (pending: ValueTask<int>) =
+    try
+        pending.AsTask()
+        |> ignore
+
+        failwith "failed"
+    with _ ->
+        pending.Result // ICED002: pending
+
+let failedTask isCanceled (pending: ValueTask<int>) =
+    let failed =
+        task {
+            if isCanceled then
+                pending.AsTask()
+                |> ignore
+
+                failwith "canceled"
+        }
+
+    failed, pending.Result // ICED002: pending
+
+let assignedOnOnePath flag (first: ValueTask<int>) (source: unit -> ValueTask<int>) =
+    let mutable pending = first
+    let value = pending.Result
+    pending <- if flag then source () else pending
+
+    value
+    + pending.Result // ICED002: pending
+
+let replacedPreserved
+    (first: ValueTask<int>)
+    (second: ValueTask<int>)
+    (work: unit -> unit)
+    (next: unit -> ValueTask<int>)
+    =
+    let mutable pending = first.Preserve()
+
+    try
+        pending <- second
+        work ()
+        pending <- next().Preserve()
+        0
+    with _ ->
+        pending.Result
+        + pending.Result // ICED002: pending
+
+let innerHandlerAssigns (first: ValueTask<int>) (second: ValueTask<int>) (work: unit -> unit) =
+    let mutable pending = first
+
+    try
+        try
+            pending.Result
+            |> ignore
+
+            work ()
+        with _ ->
+            pending <- second
+    finally
+        pending.Result // ICED002: pending
+        |> ignore
+
+let innerFinalizerAssigns (first: ValueTask<int>) (second: ValueTask<int>) (work: unit -> unit) =
+    let mutable pending = first
+
+    try
+        try
+            pending.Result
+            |> ignore
+
+            work ()
+        finally
+            pending <- second
+    finally
+        work ()
+
+    pending.Result
+
+let innerFinalizerReads (pending: ValueTask<int>) (work: unit -> unit) =
+    try
+        try
+            work ()
+            failwith "failed"
+        finally
+            pending.Result
+            |> ignore
+    with _ ->
+        pending.Result // ICED002: pending
+
+let tryInHandler (pending: ValueTask<int>) (work: unit -> int) =
+    try
+        work ()
+    with _ ->
+        try
+            pending.Result
+        with _ ->
+            pending.Result // ICED002: pending
+
+let tryInFinalizer (pending: ValueTask<int>) (work: unit -> unit) =
+    try
+        work ()
+    finally
+        try
+            work ()
+        finally
+            pending.Result
+            |> ignore

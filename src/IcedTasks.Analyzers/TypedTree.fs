@@ -13,10 +13,10 @@ module internal TypedTree =
         "https://www.jimmybyrd.me/IcedTasks/How-To-Guides/Check-async-code-with-analyzers.html"
 
     type Body = {
+        /// A top-level expression, such as `let _ =`, has no name, and the code does not keep its value.
+        Name: Symbol option
         Parameters: Symbol list
         Expression: FSharpExpr
-        /// The code does not keep the value, for example in a top-level `let _ =`.
-        IsDiscarded: bool
     }
 
     /// FSharp.Compiler.Service converts an expression when code reads it. The conversion throws for some valid code, such as `use pin = fixed data`.
@@ -42,15 +42,15 @@ module internal TypedTree =
                 | FSharpImplementationFileDeclaration.Entity(_, members) ->
                     for item in List.rev members do
                         declarations.Push item
-                | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(_, parameters, body) -> {
+                | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(name, parameters, body) -> {
+                    Name = Some name
                     Parameters = List.concat parameters
                     Expression = body
-                    IsDiscarded = false
                   }
                 | FSharpImplementationFileDeclaration.InitAction body -> {
+                    Name = None
                     Parameters = []
                     Expression = body
-                    IsDiscarded = true
                   }
         ]
         |> List.filter (fun body -> canConvert body.Expression)

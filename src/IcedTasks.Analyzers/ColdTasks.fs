@@ -41,7 +41,7 @@ module ColdTasks =
         | _ -> None
 
     let private inspect body = [
-        if body.IsDiscarded then
+        if body.Name.IsNone then
             yield! warning body.Expression.Range body.Expression.Type
 
         let pending = Stack [ body.Expression ]

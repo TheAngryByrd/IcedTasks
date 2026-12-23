@@ -52,7 +52,10 @@ flowchart TD
 - The function argument of a `List`, `Seq`, `Array`, `Map`, or `Set` function counts as a loop.
 - Each target of a `match` starts from the states at its own exits of the decision, so a guard affects only the targets after it.
 - The state has the consumed values and the values from `Preserve()`, which permit more than one consumption. An assignment to a `mutable` value replaces both facts. The loop check ignores `mutable` values.
-- A loop body can run zero times, and a handler runs only after an exception. `SaveState` and `JoinSaved` join the state of the skipped path. `EnterHandler` starts a handler from the states before and after the `try` body, and adds `ConsumedInTry`: an exception can occur after a consumption and before the assignment that replaces the value. The walk visits a finalizer two times: from the handler state, and from the exit of the body. The builder members `While`, `For`, `TryWith`, and `TryFinally` use the same steps.
+- `savedStates` holds the state of each open construct. `MergeSaved` joins the current state into it, and `RestoreSaved` continues from it. Branches, loops, and handlers all use these two steps, because a branch, a loop body, and a handler can be skipped.
+- An exception can occur at each point of a `try` body. `ReachedConsumed` and `ReachedPreserved` combine the states at all points, and a handler or a finalizer starts from them. The walk visits a finalizer one time if the exit of the body has the same state. If not, it visits the finalizer for each of the two states.
+- A call such as `raise` makes the state unreachable, and `join` ignores an unreachable state. A computation puts the exception in its task, so `LeaveComputation` continues from the reached states.
+- An assignment such as `value <- if flag then other else value` can keep the old value, so it does not clear the consumption.
 - `ConfigureAwait` passes the consumption through: only an await or `GetAwaiter` of its result consumes the value.
 - A function that `Return` or `Yield` receives is a result and not a continuation, so the walk isolates it.
 

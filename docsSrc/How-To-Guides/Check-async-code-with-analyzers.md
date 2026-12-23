@@ -65,6 +65,8 @@ The rule also reports a consumption in a loop if the value comes from outside th
 - The rule does not know if a local function runs, or if a cold computation runs that the code does not bind directly. It does not count a consumption there against the code after it.
 - The rule does not know how many times a loop runs. It also reports a loop that always stops after the first consumption.
 - The rule does not check a `mutable` value for repeated consumption by a loop.
+- The rule does not compare conditions. It reports a consumption in `if flag` and another in a later `if not flag`.
+- The rule knows that `raise`, `reraise`, `failwith`, `invalidArg`, `invalidOp`, and `nullArg` do not return. It does not know this about other functions, such as `failwithf`.
 
 ## ICED003: a token does not reach an Async
 
@@ -174,9 +176,10 @@ A function in the computation expression counts as part of it, also if the funct
 The rule does not report a call on a value that is complete:
 
 - in a branch of an `if` that checks `IsCompleted`, `IsCompletedSuccessfully`, `IsFaulted`, or `IsCanceled` of the same value
-- in the code that follows `let!` or `do!` on the value, also with `ConfigureAwait` or `Async.AwaitTask`
+- in the code that follows `let!` or `do!` on the value, also with `ConfigureAwait` or `Async.AwaitTask`. These wrappers have no effect on the other cases in this list.
 - in the code that follows `Task.WhenAll`, for each value that you list as an argument
 - on the result of `Task.WhenAny`
+- in a branch of an `if` that compares the value with a complete task, for example `obj.ReferenceEquals(winner, work)` after `let! winner = Task.WhenAny(work, timeout)`
 - on the parameter of a `ContinueWith` function
 
 The rule also accepts `Wait 0`, because this call does not wait.

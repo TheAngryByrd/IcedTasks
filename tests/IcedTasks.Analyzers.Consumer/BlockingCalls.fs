@@ -254,3 +254,66 @@ let faultedOrCanceled (first: Task<int>) =
         elif first.IsCanceled then return first.Result
         else return 0
     }
+
+let wrappedWhenAll (first: Task<int>) (second: Task<int>) =
+    async {
+        let! _ =
+            Task.WhenAll(first, second)
+            |> Async.AwaitTask
+
+        return
+            first.Result
+            + second.Result
+    }
+
+let wrappedWhenAny (first: Task<int>) (second: Task<int>) =
+    task {
+        let! winner = Task.WhenAny(first, second).ConfigureAwait false
+        return winner.Result
+    }
+
+let timeout (work: Task<int>) (limit: Task) =
+    task {
+        let! winner = Task.WhenAny(work, limit)
+
+        if obj.ReferenceEquals(winner, work) then
+            return work.Result
+        else
+            return 0
+    }
+
+let timeoutOperator (work: Task<int>) (limit: Task) =
+    task {
+        let! winner = Task.WhenAny(work, limit)
+
+        if
+            winner
+            <> work
+        then
+            return work.Result // ICED005: Result
+        else
+            return work.Result
+    }
+
+let equalToUnknown (work: Task<int>) (other: Task<int>) =
+    task {
+        if work = other then
+            return work.Result // ICED005: Result
+        else
+            return 0
+    }
+
+type Custom() =
+    member _.ContinueWith(action: Func<Task<int>, int>, work: Task<int>) = action.Invoke work
+    static member AwaitTask(work: Task<int>) = async { return work.Id }
+
+let customAwaitTask (work: Task<int>) =
+    async {
+        let! _ = Custom.AwaitTask work
+        return work.Result // ICED005: Result
+    }
+
+let customContinueWith (custom: Custom) (work: Task<int>) =
+    task {
+        return custom.ContinueWith((fun value -> value.Result), work) // ICED005: Result
+    }

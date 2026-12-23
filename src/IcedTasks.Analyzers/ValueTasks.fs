@@ -13,20 +13,51 @@ module ValueTasks =
         Consumed: ImmutableHashSet<Symbol>
         /// Values from `Preserve()`, which permit more than one consumption.
         Preserved: ImmutableHashSet<Symbol>
-        /// The values that the open `try` body consumed, also if a later assignment replaces them.
-        ConsumedInTry: ImmutableHashSet<Symbol>
+        /// The union of `Consumed` at each point of the open `try` body. An exception can occur at each point.
+        ReachedConsumed: ImmutableHashSet<Symbol>
+        /// The intersection of `Preserved` at each point of the open `try` body.
+        ReachedPreserved: ImmutableHashSet<Symbol>
+        /// The code before this point always throws.
+        IsUnreachable: bool
     }
 
-    let private join left right = {
-        Consumed = left.Consumed.Union right.Consumed
-        Preserved = left.Preserved.Intersect right.Preserved
-        ConsumedInTry = left.ConsumedInTry.Union right.ConsumedInTry
+    let private join left right =
+        let reachedConsumed = left.ReachedConsumed.Union right.ReachedConsumed
+        let reachedPreserved = left.ReachedPreserved.Intersect right.ReachedPreserved
+
+        let exit =
+            if left.IsUnreachable then
+                right
+            elif right.IsUnreachable then
+                left
+            else
+                {
+                    left with
+                        Consumed = left.Consumed.Union right.Consumed
+                        Preserved = left.Preserved.Intersect right.Preserved
+                }
+
+        {
+            exit with
+                ReachedConsumed = reachedConsumed
+                ReachedPreserved = reachedPreserved
+        }
+
+    let private change consumed preserved state = {
+        state with
+            Consumed = consumed
+            Preserved = preserved
+            ReachedConsumed = state.ReachedConsumed.Union consumed
+            ReachedPreserved = state.ReachedPreserved.Intersect preserved
     }
 
-    let private joinOption left right =
-        match left with
-        | Some left -> Some(join left right)
-        | None -> Some right
+    /// The state at the start of a handler: the exception can come from each point of the `try` body.
+    let private atException state = {
+        state with
+            Consumed = state.ReachedConsumed
+            Preserved = state.ReachedPreserved
+            IsUnreachable = false
+    }
 
     type private Position = {
         Loops: int
@@ -34,31 +65,25 @@ module ValueTasks =
         IsConsumed: bool
     }
 
-    type private Branch = {
-        Bindings: Symbol list
-        Start: State
-        Expression: FSharpExpr
-    }
-
     type private Step =
         | Visit of Position * FSharpExpr
         | Bind of loops: int * Symbol * isPreserved: bool
+        | Unpreserve of Symbol
         | Fork of Position * FSharpExpr list
         | RunTargets of Position * (Symbol list * FSharpExpr) list
-        /// Runs each remaining branch from its own start, and then joins the results.
-        | RunBranches of Position * Branch list * result: State option
-        | JoinBranch of Position * Branch list * result: State option
         /// The code can run later, or never. Its consumptions do not affect the code after it.
         | Isolate of Step list
         | Restore of State
+        | Throw
         | SaveState
-        | EnterTry
-        /// An exception can occur before or after each step of the `try` body.
-        | EnterHandler
-        /// The code after a finalizer continues from the exit of the `try` body.
+        /// The code after a branch, a skipped loop, or a handler starts from the states of all paths.
+        | MergeSaved
         | RestoreSaved
-        /// The code after a skipped loop or handler starts from the saved state.
-        | JoinSaved
+        | EnterTry
+        | EnterHandler
+        | RunFinalizer of Step list
+        /// A computation puts an exception in its task, so the code after the computation runs.
+        | LeaveComputation
 
     let rec private isPreserved expr =
         match expr with
@@ -106,6 +131,32 @@ module ValueTasks =
         | Call(None, callee, _, _, _) -> repeatsFunction callee
         | _ -> false
 
+    let private neverReturns callee =
+        (declaringType callee).StartsWith("Microsoft.FSharp.Core.", StringComparison.Ordinal)
+        && match callee.DisplayName with
+           | "raise"
+           | "reraise"
+           | "failwith"
+           | "invalidArg"
+           | "invalidOp"
+           | "nullArg" -> true
+           | _ -> false
+
+    let rec private canReturn (symbol: Symbol) expr =
+        match expr with
+        | Value value -> value = symbol
+        | IfThenElse(_, left, right) ->
+            canReturn symbol left
+            || canReturn symbol right
+        | DecisionTree(_, targets) ->
+            targets
+            |> List.exists (fun (_, target) -> canReturn symbol target)
+        | DebugPoint(_, inner)
+        | Coerce(_, inner)
+        | Sequential(_, inner)
+        | Let(_, inner) -> canReturn symbol inner
+        | _ -> false
+
     let private warning (symbol: Symbol) range = {
         Type = "ValueTask consumption"
         Code = "ICED002"
@@ -120,7 +171,9 @@ module ValueTasks =
         let mutable state = {
             Consumed = ImmutableHashSet.Empty
             Preserved = ImmutableHashSet.Empty
-            ConsumedInTry = ImmutableHashSet.Empty
+            ReachedConsumed = ImmutableHashSet.Empty
+            ReachedPreserved = ImmutableHashSet.Empty
+            IsUnreachable = false
         }
 
         let bindingLoops = Dictionary<Symbol, int>()
@@ -145,6 +198,23 @@ module ValueTasks =
             Visit(at loops, body)
         ]
 
+        let runBranches position branches =
+            // `join` gives the other state if one state is unreachable.
+            savedStates.Push { state with IsUnreachable = true }
+
+            push [
+                for start, bindings, expression in branches do
+                    Restore start
+
+                    for symbol in bindings do
+                        Bind(position.Loops, symbol, false)
+
+                    Visit(position, expression)
+                    MergeSaved
+
+                RestoreSaved
+            ]
+
         push [ Visit(at 0, body.Expression) ]
 
         while pending.Count > 0 do
@@ -153,86 +223,85 @@ module ValueTasks =
                 pending.Push(Restore state)
                 push steps
             | Restore saved -> state <- saved
+            | Throw -> state <- { state with IsUnreachable = true }
             | SaveState -> savedStates.Push state
+            | MergeSaved -> savedStates.Push(join (savedStates.Pop()) state)
+            | RestoreSaved -> state <- savedStates.Pop()
             | EnterTry ->
                 savedStates.Push state
 
                 state <- {
                     state with
-                        ConsumedInTry = ImmutableHashSet.Empty
+                        ReachedConsumed = state.Consumed
+                        ReachedPreserved = state.Preserved
                 }
             | EnterHandler ->
                 let start = savedStates.Pop()
+                let handlerStart = atException state
 
-                let bodyExit = {
+                let addReached state = {
                     state with
-                        ConsumedInTry = start.ConsumedInTry.Union state.ConsumedInTry
+                        ReachedConsumed = start.ReachedConsumed.Union state.ReachedConsumed
+                        ReachedPreserved = start.ReachedPreserved.Intersect state.ReachedPreserved
                 }
 
-                let handlerStart = join start bodyExit
-                savedStates.Push bodyExit
+                savedStates.Push(addReached state)
+                state <- addReached handlerStart
+            | RunFinalizer steps ->
+                let bodyExit = savedStates.Peek()
+
+                let isSameState =
+                    not bodyExit.IsUnreachable
+                    && state.Consumed.SetEquals bodyExit.Consumed
+                    && state.Preserved.SetEquals bodyExit.Preserved
+
+                push [
+                    if not isSameState then
+                        yield! steps
+                        // The code after the finalizer does not run on this path.
+                        Throw
+                        MergeSaved
+
+                    RestoreSaved
+
+                    if not bodyExit.IsUnreachable then
+                        yield! steps
+                ]
+            | LeaveComputation ->
+                let start = savedStates.Pop()
 
                 state <- {
-                    handlerStart with
-                        Consumed = handlerStart.Consumed.Union state.ConsumedInTry
-                        Preserved = handlerStart.Preserved.Except state.ConsumedInTry
+                    atException state with
+                        ReachedConsumed = start.ReachedConsumed.Union state.ReachedConsumed
+                        ReachedPreserved = start.ReachedPreserved.Intersect state.ReachedPreserved
                 }
-            | RestoreSaved -> state <- savedStates.Pop()
-            | JoinSaved -> state <- join (savedStates.Pop()) state
+            | Unpreserve symbol ->
+                state <- change state.Consumed (state.Preserved.Remove symbol) state
             | Bind(loops, symbol, preserved) ->
                 if isValueTask symbol.FullType then
                     bindingLoops[symbol] <- loops
 
-                    state <- {
-                        state with
-                            Consumed = state.Consumed.Remove symbol
-                            Preserved =
-                                if preserved then
-                                    state.Preserved.Add symbol
-                                else
-                                    state.Preserved.Remove symbol
-                    }
-            | Fork(position, expressions) ->
-                let branches = [
-                    for expression in expressions do
-                        {
-                            Bindings = []
-                            Start = state
-                            Expression = expression
-                        }
-                ]
+                    let preservedValues =
+                        if preserved then
+                            state.Preserved.Add symbol
+                        else
+                            state.Preserved.Remove symbol
 
-                push [ RunBranches(position, branches, None) ]
+                    state <- change (state.Consumed.Remove symbol) preservedValues state
+            | Fork(position, expressions) ->
+                runBranches position [
+                    for expression in expressions do
+                        state, [], expression
+                ]
             | RunTargets(position, targets) ->
                 let states = targetStates.Pop()
 
-                let branches = [
+                runBranches position [
                     for index, (bindings, target) in List.indexed targets do
                         match states.TryGetValue index with
-                        | true, start -> {
-                            Bindings = bindings
-                            Start = start
-                            Expression = target
-                          }
+                        | true, start -> start, bindings, target
                         | _ -> ()
                 ]
-
-                push [ RunBranches(position, branches, None) ]
-            | RunBranches(_, [], result) ->
-                result
-                |> Option.iter (fun joined -> state <- joined)
-            | RunBranches(position, branch :: rest, result) ->
-                state <- branch.Start
-
-                push [
-                    for symbol in branch.Bindings do
-                        Bind(position.Loops, symbol, false)
-
-                    Visit(position, branch.Expression)
-                    JoinBranch(position, rest, result)
-                ]
-            | JoinBranch(position, rest, result) ->
-                push [ RunBranches(position, rest, joinOption result state) ]
             | Visit(position, expr) ->
                 let loops = position.Loops
 
@@ -254,11 +323,7 @@ module ValueTasks =
                     then
                         warning symbol expr.Range
 
-                    state <- {
-                        state with
-                            Consumed = state.Consumed.Add symbol
-                            ConsumedInTry = state.ConsumedInTry.Add symbol
-                    }
+                    state <- change (state.Consumed.Add symbol) state.Preserved state
                 | DebugPoint(_, inner)
                 | AddressOf inner
                 | Coerce(_, inner) -> push [ Visit(position, inner) ]
@@ -285,12 +350,10 @@ module ValueTasks =
                     push [
                         Visit(at loops, value)
 
-                        if isValueTask symbol.FullType then
-                            Bind(
-                                bindingLoops.GetValueOrDefault(symbol, loops),
-                                symbol,
-                                isPreserved value
-                            )
+                        if canReturn symbol value then
+                            Unpreserve symbol
+                        else
+                            Bind(loops, symbol, isPreserved value)
                     ]
                 | Sequential(first, last) ->
                     push [
@@ -328,16 +391,15 @@ module ValueTasks =
                         Visit(position, body)
                         EnterHandler
                         Visit(position, handler)
-                        JoinSaved
+                        MergeSaved
+                        RestoreSaved
                     ]
                 | TryFinally(body, finalizer, _, _) ->
                     push [
                         EnterTry
                         Visit(position, body)
                         EnterHandler
-                        Visit(at loops, finalizer)
-                        RestoreSaved
-                        Visit(at loops, finalizer)
+                        RunFinalizer [ Visit(at loops, finalizer) ]
                     ]
                 | LetRec(bindings, rest) ->
                     push [
@@ -351,7 +413,8 @@ module ValueTasks =
                         Visit(at (loops + 1), condition)
                         SaveState
                         Visit(at (loops + 1), body)
-                        JoinSaved
+                        MergeSaved
+                        RestoreSaved
                     ]
                 | FastIntegerForLoop(first, last, body, _, _, _) ->
                     push [
@@ -367,7 +430,8 @@ module ValueTasks =
                         | Function(parameter, body) -> yield! call (loops + 1) parameter body
                         | _ -> Visit(at (loops + 1), body)
 
-                        JoinSaved
+                        MergeSaved
+                        RestoreSaved
                     ]
                 | BuilderCall(callee, [ body; Function(parameter, handler) ]) when
                     memberName callee = "TryWith"
@@ -377,7 +441,8 @@ module ValueTasks =
                         Visit(at loops, body)
                         EnterHandler
                         yield! call loops parameter handler
-                        JoinSaved
+                        MergeSaved
+                        RestoreSaved
                     ]
                 | BuilderCall(callee, [ body; Function(parameter, finalizer) ]) when
                     memberName callee = "TryFinally"
@@ -387,9 +452,7 @@ module ValueTasks =
                         EnterTry
                         Visit(at loops, body)
                         EnterHandler
-                        yield! call loops parameter finalizer
-                        RestoreSaved
-                        yield! call loops parameter finalizer
+                        RunFinalizer(call loops parameter finalizer)
                     ]
                 | BuilderCall(callee, arguments) ->
                     push [
@@ -400,11 +463,13 @@ module ValueTasks =
                             | "For", Function(parameter, body) ->
                                 SaveState
                                 yield! call (loops + 1) parameter body
-                                JoinSaved
+                                MergeSaved
+                                RestoreSaved
                             | "While", _ ->
                                 SaveState
                                 Visit(at (loops + 1), argument)
-                                JoinSaved
+                                MergeSaved
+                                RestoreSaved
                             | ("Return" | "Yield"), _ -> Visit(at loops, argument)
                             | _, Function(parameter, body) -> yield! call loops parameter body
                             | _ when bindsOperand callee -> Visit(consumed, argument)
@@ -429,6 +494,11 @@ module ValueTasks =
                     ]
                 | Call(_, callee, _, _, arguments) when callee.CompiledName = "EnumerateWhile" ->
                     push [ Isolate(visitAll (loops + 1) arguments) ]
+                | Call(None, callee, _, _, arguments) when neverReturns callee ->
+                    push [
+                        yield! visitAll loops arguments
+                        Throw
+                    ]
                 | Call(None, callee, _, _, arguments) when repeatsFunction callee ->
                     push [
                         for argument in arguments do
@@ -437,14 +507,22 @@ module ValueTasks =
                             | _ -> Visit(at loops, argument)
                     ]
                 | Application(Function(parameter, body), _, arguments) ->
+                    let isComputation = parameter.CompiledName = "builder@"
+
                     let steps = [
                         yield! visitAll loops arguments
+
+                        if isComputation then
+                            EnterTry
+
                         yield! call loops parameter body
+
+                        if isComputation then
+                            LeaveComputation
                     ]
 
                     let startsHere =
-                        parameter.CompiledName
-                        <> "builder@"
+                        not isComputation
                         || isTask expr.Type
                         || isValueTask expr.Type
                         || position.IsConsumed

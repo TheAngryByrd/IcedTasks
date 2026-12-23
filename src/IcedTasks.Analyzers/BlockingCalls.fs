@@ -32,29 +32,43 @@ module BlockingCalls =
             isTask ty
             || isValueTask ty
 
-    /// Gets the value that a wrapper such as `ConfigureAwait`, `GetAwaiter`, or `Async.AwaitTask` waits for.
-    let rec private (|Awaited|_|) expr =
+    let private isAwaitTask callee =
+        memberName callee = "AwaitTask"
+        && match declaringType callee with
+           | "Microsoft.FSharp.Control.FSharpAsync"
+           | "IcedTasks.AsyncEx" -> true
+           | _ -> false
+
+    /// Removes the wrappers that wait for the same work, such as `ConfigureAwait`, `GetAwaiter`, and `Async.AwaitTask`.
+    let rec private unwrap expr =
         match expr with
+        | DebugPoint(_, inner)
+        | Coerce(_, inner)
+        | AddressOf inner -> unwrap inner
+        // The compiler copies a struct such as an awaiter before it calls a member.
+        | Let((copy, value, _), rest) ->
+            match unwrap rest with
+            | Local symbol when symbol = copy -> unwrap value
+            | inner -> inner
+        | Call(Some instance, callee, _, _, _) when
+            (declaringType callee).StartsWith("System.", StringComparison.Ordinal)
+            && (memberName callee = "ConfigureAwait"
+                || memberName callee = "GetAwaiter")
+            ->
+            unwrap instance
+        | Call(None, callee, _, _, [ inner ]) when isAwaitTask callee -> unwrap inner
+        | Call(None, callee, _, _, [ inner; Function(_, Call(None, target, _, _, _)) ]) when
+            memberName callee = "op_PipeRight"
+            && isAwaitTask target
+            ->
+            unwrap inner
+        | _ -> expr
+
+    /// Gets the local value that the expression waits for.
+    let private (|Awaited|_|) expr =
+        match unwrap expr with
         // An assignment can replace a mutable value with work that is not complete.
         | Local symbol when not symbol.IsMutable -> Some symbol
-        | DebugPoint(_, Awaited symbol)
-        | Coerce(_, Awaited symbol)
-        | AddressOf(Awaited symbol) -> Some symbol
-        // The compiler copies a struct such as an awaiter before it calls a member.
-        | Let((copy, Awaited source, _), Awaited symbol) ->
-            Some(if symbol = copy then source else symbol)
-        | Call(Some(Awaited symbol), callee, _, _, _) ->
-            match memberName callee with
-            | "ConfigureAwait"
-            | "GetAwaiter" -> Some symbol
-            | _ -> None
-        | Call(None, callee, _, _, [ Awaited symbol ]) when memberName callee = "AwaitTask" ->
-            Some symbol
-        | Call(None, callee, _, _, [ Awaited symbol; Function(_, Call(None, target, _, _, _)) ]) when
-            memberName callee = "op_PipeRight"
-            && memberName target = "AwaitTask"
-            ->
-            Some symbol
         | _ -> None
 
     let private isTaskFunction name callee =
@@ -62,9 +76,26 @@ module BlockingCalls =
         && declaringType callee = "System.Threading.Tasks.Task"
 
     /// Gets the values that are complete when the condition has the given result.
-    let rec private completeWhen result condition =
+    let rec private completeWhen (complete: ImmutableHashSet<Symbol>) result condition =
+        let completeWhen = completeWhen complete
+
         match condition with
         | DebugPoint(_, inner) -> completeWhen result inner
+        // `winner = work` proves that `work` is complete if `winner` is complete.
+        | Call(None, callee, _, _, [ Awaited left; Awaited right ]) when
+            (match memberName callee with
+             | "op_Equality"
+             | "PhysicalEquality"
+             | "ReferenceEquals" -> result
+             | "op_Inequality" -> not result
+             | _ -> false)
+            && (complete.Contains left
+                || complete.Contains right)
+              ->
+              [
+                  left
+                  right
+              ]
         | Call(Some(Awaited symbol), callee, _, _, _) when result ->
             match memberName callee with
             | "get_IsCompleted"
@@ -95,10 +126,8 @@ module BlockingCalls =
 
     /// Gets the values that are complete after code awaits this operand.
     let rec private completeAfter operand =
-        match operand with
+        match unwrap operand with
         | Awaited symbol -> [ symbol ]
-        | DebugPoint(_, inner)
-        | Coerce(_, inner) -> completeAfter inner
         | BuilderCall(callee, arguments) when bindsOperand callee ->
             List.collect completeAfter arguments
         | NewArray(_, items)
@@ -109,8 +138,7 @@ module BlockingCalls =
 
     /// The result of `Task.WhenAny` is a complete task.
     let rec private givesCompleteTask operand =
-        match operand with
-        | DebugPoint(_, inner) -> givesCompleteTask inner
+        match unwrap operand with
         | BuilderCall(callee, arguments) when bindsOperand callee ->
             List.exists givesCompleteTask arguments
         | Call(None, callee, _, _, _) -> isTaskFunction "WhenAny" callee
@@ -181,7 +209,10 @@ module BlockingCalls =
                             continuation
                     | Function(_, continuation) -> visit awaited continuation
                     | _ -> visit [] argument
-            | Call(Some instance, callee, _, _, arguments) when memberName callee = "ContinueWith" ->
+            | Call(Some instance, callee, _, _, arguments) when
+                memberName callee = "ContinueWith"
+                && isTask instance.Type
+                ->
                 visit [] instance
 
                 for argument in arguments do
@@ -191,8 +222,8 @@ module BlockingCalls =
                     | _ -> visit [] argument
             | IfThenElse(condition, left, right) ->
                 visit [] condition
-                visit (completeWhen true condition) left
-                visit (completeWhen false condition) right
+                visit (completeWhen complete true condition) left
+                visit (completeWhen complete false condition) right
             | Let((symbol, value, _), rest) ->
                 visit [] value
 
