@@ -603,3 +603,128 @@ let consumedInBuilderHandler (first: Task<int>) (pending: ValueTask<int>) =
 
         return! pending // ICED002: pending
     }
+
+let assignmentFailsAfterRead (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+
+    try
+        let value = pending.Result
+        pending <- next ()
+        value
+    with _ ->
+        pending.Result // ICED002: pending
+
+let assignmentFailsInBuilder (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    task {
+        let mutable pending = first
+
+        try
+            let! value = pending
+            pending <- next ()
+            return value
+        with _ ->
+            return! pending // ICED002: pending
+    }
+
+let assignmentFailsBeforeFinally (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+
+    try
+        let value = pending.Result
+        pending <- next ()
+        value
+    finally
+        pending.Result // ICED002: pending
+        |> ignore
+
+let assignmentFailsBeforeBuilderFinally (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    task {
+        let mutable pending = first
+
+        try
+            let! value = pending
+            pending <- next ()
+            return value
+        finally
+            pending.AsTask() // ICED002: pending
+            |> ignore
+    }
+
+let assignedBeforeTry (first: ValueTask<int>) (second: ValueTask<int>) (work: unit -> int) =
+    let mutable pending = first
+    let value = pending.Result
+    pending <- second
+
+    try
+        value
+        + work ()
+    with _ ->
+        pending.Result
+
+let assignedInTry (first: ValueTask<int>) (second: ValueTask<int>) =
+    let mutable pending = first
+    let value = pending.Result
+
+    try
+        pending <- second
+    finally
+        ignore value
+
+    pending.Result
+
+let resultOfTryFinally (pending: ValueTask<int>) =
+    task {
+        let! first =
+            (try
+                pending
+             finally
+                 ())
+
+        let! second = pending // ICED002: pending
+
+        return
+            first
+            + second
+    }
+
+let assignedInFinally (first: ValueTask<int>) (second: ValueTask<int>) =
+    task {
+        let mutable pending = first
+
+        let! value =
+            (try
+                pending
+             finally
+                 pending <- second)
+
+        let! last = pending
+
+        return
+            value
+            + last
+    }
+
+let resultOfRecursiveBinding (pending: ValueTask<int>) =
+    task {
+        let! first =
+            (let rec count value =
+                if value = 0 then 0 else count (value - 1)
+
+             if count 3 = 0 then pending else pending)
+
+        let! second = pending // ICED002: pending
+
+        return
+            first
+            + second
+    }
+
+let preservedInTry (first: ValueTask<int>) =
+    let pending =
+        try
+            first.Preserve()
+        finally
+            ()
+
+    pending.Result
+    + pending.Result

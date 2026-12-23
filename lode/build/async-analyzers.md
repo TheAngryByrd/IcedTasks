@@ -52,7 +52,7 @@ flowchart TD
 - The function argument of a `List`, `Seq`, `Array`, `Map`, or `Set` function counts as a loop.
 - Each target of a `match` starts from the states at its own exits of the decision, so a guard affects only the targets after it.
 - The state has the consumed values and the values from `Preserve()`, which permit more than one consumption. An assignment to a `mutable` value replaces both facts. The loop check ignores `mutable` values.
-- A loop body can run zero times, and a handler runs only after an exception. `SaveState` and `JoinSaved` join the state of the skipped path. `EnterHandler` starts a handler from the states before and after the `try` body. The builder members `While`, `For`, and `TryWith` use the same steps.
+- A loop body can run zero times, and a handler runs only after an exception. `SaveState` and `JoinSaved` join the state of the skipped path. `EnterHandler` starts a handler from the states before and after the `try` body, and adds `ConsumedInTry`: an exception can occur after a consumption and before the assignment that replaces the value. The walk visits a finalizer two times: from the handler state, and from the exit of the body. The builder members `While`, `For`, `TryWith`, and `TryFinally` use the same steps.
 - `ConfigureAwait` passes the consumption through: only an await or `GetAwaiter` of its result consumes the value.
 - A function that `Return` or `Yield` receives is a result and not a continuation, so the walk isolates it.
 

@@ -13,11 +13,14 @@ module ValueTasks =
         Consumed: ImmutableHashSet<Symbol>
         /// Values from `Preserve()`, which permit more than one consumption.
         Preserved: ImmutableHashSet<Symbol>
+        /// The values that the open `try` body consumed, also if a later assignment replaces them.
+        ConsumedInTry: ImmutableHashSet<Symbol>
     }
 
     let private join left right = {
         Consumed = left.Consumed.Union right.Consumed
         Preserved = left.Preserved.Intersect right.Preserved
+        ConsumedInTry = left.ConsumedInTry.Union right.ConsumedInTry
     }
 
     let private joinOption left right =
@@ -49,8 +52,11 @@ module ValueTasks =
         | Isolate of Step list
         | Restore of State
         | SaveState
+        | EnterTry
         /// An exception can occur before or after each step of the `try` body.
         | EnterHandler
+        /// The code after a finalizer continues from the exit of the `try` body.
+        | RestoreSaved
         /// The code after a skipped loop or handler starts from the saved state.
         | JoinSaved
 
@@ -62,7 +68,13 @@ module ValueTasks =
         | DecisionTree(_, targets) ->
             targets
             |> List.forall (fun (_, target) -> isPreserved target)
+        | TryWith(body, _, _, _, handler, _, _) ->
+            isPreserved body
+            && isPreserved handler
         | DebugPoint(_, inner)
+        | TryFinally(inner, _, _, _)
+        | LetRec(_, inner)
+        | Sequential(_, inner)
         | Let(_, inner) -> isPreserved inner
         | Call(Some instance, callee, _, _, _) ->
             isValueTask instance.Type
@@ -108,6 +120,7 @@ module ValueTasks =
         let mutable state = {
             Consumed = ImmutableHashSet.Empty
             Preserved = ImmutableHashSet.Empty
+            ConsumedInTry = ImmutableHashSet.Empty
         }
 
         let bindingLoops = Dictionary<Symbol, int>()
@@ -141,22 +154,42 @@ module ValueTasks =
                 push steps
             | Restore saved -> state <- saved
             | SaveState -> savedStates.Push state
+            | EnterTry ->
+                savedStates.Push state
+
+                state <- {
+                    state with
+                        ConsumedInTry = ImmutableHashSet.Empty
+                }
             | EnterHandler ->
                 let start = savedStates.Pop()
-                savedStates.Push state
-                state <- join start state
+
+                let bodyExit = {
+                    state with
+                        ConsumedInTry = start.ConsumedInTry.Union state.ConsumedInTry
+                }
+
+                let handlerStart = join start bodyExit
+                savedStates.Push bodyExit
+
+                state <- {
+                    handlerStart with
+                        Consumed = handlerStart.Consumed.Union state.ConsumedInTry
+                }
+            | RestoreSaved -> state <- savedStates.Pop()
             | JoinSaved -> state <- join (savedStates.Pop()) state
             | Bind(loops, symbol, preserved) ->
                 if isValueTask symbol.FullType then
                     bindingLoops[symbol] <- loops
 
                     state <- {
-                        Consumed = state.Consumed.Remove symbol
-                        Preserved =
-                            if preserved then
-                                state.Preserved.Add symbol
-                            else
-                                state.Preserved.Remove symbol
+                        state with
+                            Consumed = state.Consumed.Remove symbol
+                            Preserved =
+                                if preserved then
+                                    state.Preserved.Add symbol
+                                else
+                                    state.Preserved.Remove symbol
                     }
             | Fork(position, expressions) ->
                 let branches = [
@@ -223,6 +256,7 @@ module ValueTasks =
                     state <- {
                         state with
                             Consumed = state.Consumed.Add symbol
+                            ConsumedInTry = state.ConsumedInTry.Add symbol
                     }
                 | DebugPoint(_, inner)
                 | AddressOf inner
@@ -289,11 +323,27 @@ module ValueTasks =
                         | _ -> state
                 | TryWith(body, _, _, _, handler, _, _) ->
                     push [
-                        SaveState
+                        EnterTry
                         Visit(position, body)
                         EnterHandler
                         Visit(position, handler)
                         JoinSaved
+                    ]
+                | TryFinally(body, finalizer, _, _) ->
+                    push [
+                        EnterTry
+                        Visit(position, body)
+                        EnterHandler
+                        Visit(at loops, finalizer)
+                        RestoreSaved
+                        Visit(at loops, finalizer)
+                    ]
+                | LetRec(bindings, rest) ->
+                    push [
+                        for _, value, _ in bindings do
+                            Visit(at loops, value)
+
+                        Visit(position, rest)
                     ]
                 | WhileLoop(condition, body, _) ->
                     push [
@@ -318,6 +368,28 @@ module ValueTasks =
 
                         JoinSaved
                     ]
+                | BuilderCall(callee, [ body; Function(parameter, handler) ]) when
+                    memberName callee = "TryWith"
+                    ->
+                    push [
+                        EnterTry
+                        Visit(at loops, body)
+                        EnterHandler
+                        yield! call loops parameter handler
+                        JoinSaved
+                    ]
+                | BuilderCall(callee, [ body; Function(parameter, finalizer) ]) when
+                    memberName callee = "TryFinally"
+                    || memberName callee = "TryFinallyAsync"
+                    ->
+                    push [
+                        EnterTry
+                        Visit(at loops, body)
+                        EnterHandler
+                        yield! call loops parameter finalizer
+                        RestoreSaved
+                        yield! call loops parameter finalizer
+                    ]
                 | BuilderCall(callee, arguments) ->
                     push [
                         for argument in arguments do
@@ -332,13 +404,6 @@ module ValueTasks =
                                 SaveState
                                 Visit(at (loops + 1), argument)
                                 JoinSaved
-                            | "TryWith", Function(parameter, handler) ->
-                                EnterHandler
-                                yield! call loops parameter handler
-                                JoinSaved
-                            | "TryWith", _ ->
-                                SaveState
-                                Visit(at loops, argument)
                             | ("Return" | "Yield"), _ -> Visit(at loops, argument)
                             | _, Function(parameter, body) -> yield! call loops parameter body
                             | _ when bindsOperand callee -> Visit(consumed, argument)
