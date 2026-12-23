@@ -30,6 +30,7 @@ Read [summary](summary.md), [terminology](terminology.md), and this map at the s
 - [build/ci-workflows.md](build/ci-workflows.md) - GitHub Actions workflows.
 - [build/release-and-publish.md](build/release-and-publish.md) - changelog, release, NuGet trusted publishing.
 - [build/formatting-and-analyzers.md](build/formatting-and-analyzers.md) - Fantomas, F# analyzers, and the `ICED001` tail-call analyzer in `src/IcedTasks.Analyzers`.
+- [build/async-analyzers.md](build/async-analyzers.md) - The `ICED002` to `ICED005` rules for `ValueTask`, cancellation tokens, cold tasks, and blocking calls.
 
 ## tests - `tests/`
 

@@ -196,16 +196,9 @@ module TailCalls =
     let private callGraph (tree: FSharpImplementationFileContents) =
         let functions = Dictionary<Symbol, FunctionInfo>()
         let bindings = Queue<Symbol option * FSharpExpr>()
-        let declarations = Stack<_>(tree.Declarations)
 
-        while declarations.Count > 0 do
-            match declarations.Pop() with
-            | FSharpImplementationFileDeclaration.Entity(_, members) ->
-                for item in members do
-                    declarations.Push item
-            | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(name, _, body) ->
-                bindings.Enqueue(Some name, body)
-            | FSharpImplementationFileDeclaration.InitAction body -> bindings.Enqueue(None, body)
+        for body in TypedTree.bodies tree do
+            bindings.Enqueue(body.Name, body.Expression)
 
         while bindings.Count > 0 do
             let name, body = bindings.Dequeue()

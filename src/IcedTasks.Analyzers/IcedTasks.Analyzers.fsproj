@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Title>IcedTasks.Analyzers</Title>
-    <Description>F# analyzers for IcedTasks. ICED001 finds recursive calls that tailCallCancellableTask cannot hand over.</Description>
+    <Description>F# analyzers for IcedTasks. They find recursive calls that are not tail calls, a ValueTask that is consumed more than one time, a cancellation token that does not reach an Async, a cold task that the code ignores, and a blocking call in a computation expression.</Description>
     <PackageTags>f#, fsharp, analyzers, fsharp-analyzer, icedtasks</PackageTags>
     <DevelopmentDependency>true</DevelopmentDependency>
     <IncludeBuildOutput>false</IncludeBuildOutput>
@@ -15,7 +15,12 @@
     <None Remove="$(MSBuildThisFileDirectory)../../README.md" />
     <None Include="README.md" Pack="true" PackagePath="/" />
     <Compile Include="AssemblyInfo.fs" />
+    <Compile Include="TypedTree.fs" />
     <Compile Include="TailCalls.fs" />
+    <Compile Include="ValueTasks.fs" />
+    <Compile Include="CancellationTokens.fs" />
+    <Compile Include="ColdTasks.fs" />
+    <Compile Include="BlockingCalls.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="FSharp.Analyzers.SDK" PrivateAssets="all" />

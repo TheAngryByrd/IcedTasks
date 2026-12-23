@@ -42,6 +42,7 @@ If you need API signatures, generated reference documentation is available under
 - [Use unit builders for non-generic task APIs](How-To-Guides/Use-unit-builders-for-non-generic-task-apis.html)
 - [Use the runtime-async task builders](How-To-Guides/Use-runtime-async-task-builders.html)
 - [Check tail calls with an analyzer](How-To-Guides/Check-tail-calls-with-an-analyzer.html)
+- [Check async code with analyzers](How-To-Guides/Check-async-code-with-analyzers.html)
 
 ## Learn the concepts
 
