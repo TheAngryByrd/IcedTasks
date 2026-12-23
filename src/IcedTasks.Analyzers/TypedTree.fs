@@ -69,7 +69,7 @@ module internal TypedTree =
                 |> List.distinctBy _.Range
         }
 
-    let private hasName name (ty: FSharpType) =
+    let hasName name (ty: FSharpType) =
         let ty = ty.StripAbbreviations()
 
         ty.HasTypeDefinition
@@ -154,12 +154,23 @@ module internal TypedTree =
         | DebugPoint(_, Local symbol) -> Some symbol
         | _ -> None
 
+    /// Matches `operand |> fun parameter -> body`. The compiler also gives `operand |> callee` this shape.
+    let (|PipeRight|_|) expr =
+        match expr with
+        | Call(None, callee, _, _, [ operand; Function(parameter, body) ]) when
+            memberName callee = "op_PipeRight"
+            && declaringType callee = "Microsoft.FSharp.Core.Operators"
+            ->
+            Some(operand, parameter, body)
+        | _ -> None
+
+    /// The compiler gives this name to the builder of a computation expression.
+    let isBuilder (symbol: Symbol) = symbol.CompiledName = "builder@"
+
     /// Matches a call that the compiler makes on the builder of a computation expression.
     let (|BuilderCall|_|) expr =
         match expr with
-        | Call(Some(Value instance), callee, _, _, arguments) when
-            instance.CompiledName = "builder@"
-            ->
+        | Call(Some(Value instance), callee, _, _, arguments) when isBuilder instance ->
             Some(callee, arguments)
         | _ -> None
 

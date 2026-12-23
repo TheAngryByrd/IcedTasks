@@ -39,6 +39,15 @@ module BlockingCalls =
            | "IcedTasks.AsyncEx" -> true
            | _ -> false
 
+    /// Matches `operand |> callee`.
+    let private (|PipedCall|_|) expr =
+        match expr with
+        | PipeRight(operand, parameter, Call(None, callee, _, _, [ Local argument ])) when
+            argument = parameter
+            ->
+            Some(operand, callee)
+        | _ -> None
+
     /// Removes the wrappers that wait for the same work, such as `ConfigureAwait`, `GetAwaiter`, and `Async.AwaitTask`.
     let rec private unwrap expr =
         match expr with
@@ -57,11 +66,7 @@ module BlockingCalls =
             ->
             unwrap instance
         | Call(None, callee, _, _, [ inner ]) when isAwaitTask callee -> unwrap inner
-        | Call(None, callee, _, _, [ inner; Function(_, Call(None, target, _, _, _)) ]) when
-            memberName callee = "op_PipeRight"
-            && isAwaitTask target
-            ->
-            unwrap inner
+        | PipedCall(inner, callee) when isAwaitTask callee -> unwrap inner
         | _ -> expr
 
     /// Gets the local value that the expression waits for.
@@ -75,6 +80,20 @@ module BlockingCalls =
         memberName callee = name
         && declaringType callee = "System.Threading.Tasks.Task"
 
+    /// Gets the result of `left = right` if the call has the given result.
+    let private comparison callee result =
+        match declaringType callee, memberName callee with
+        | "Microsoft.FSharp.Core.Operators", "op_Equality"
+        | "Microsoft.FSharp.Core.LanguagePrimitives", "PhysicalEquality"
+        | "System.Object", "ReferenceEquals" -> Some result
+        | "Microsoft.FSharp.Core.Operators", "op_Inequality" -> Some(not result)
+        | _ -> None
+
+    let private (|Boolean|_|) expr =
+        match expr with
+        | Const((:? bool as value), _) -> Some value
+        | _ -> None
+
     /// Gets the values that are complete when the condition has the given result.
     let rec private completeWhen (complete: ImmutableHashSet<Symbol>) result condition =
         let completeWhen = completeWhen complete
@@ -83,12 +102,7 @@ module BlockingCalls =
         | DebugPoint(_, inner) -> completeWhen result inner
         // `winner = work` proves that `work` is complete if `winner` is complete.
         | Call(None, callee, _, _, [ Awaited left; Awaited right ]) when
-            (match memberName callee with
-             | "op_Equality"
-             | "PhysicalEquality"
-             | "ReferenceEquals" -> result
-             | "op_Inequality" -> not result
-             | _ -> false)
+            comparison callee result = Some true
             && (complete.Contains left
                 || complete.Contains right)
               ->
@@ -96,6 +110,10 @@ module BlockingCalls =
                   left
                   right
               ]
+        | Call(None, callee, _, _, ([ inner; Boolean value ] | [ Boolean value; inner ])) ->
+            match comparison callee result with
+            | Some isEqual -> completeWhen (value = isEqual) inner
+            | None -> []
         | Call(Some(Awaited symbol), callee, _, _, _) when result ->
             match memberName callee with
             | "get_IsCompleted"
@@ -109,17 +127,11 @@ module BlockingCalls =
             ->
             completeWhen (not result) inner
         // The compiler changes `left && right` to `if left then right else false`.
-        | IfThenElse(left, right, Const(value, _)) when
-            result
-            && value.Equals false
-            ->
+        | IfThenElse(left, right, Boolean false) when result ->
             completeWhen true left
             @ completeWhen true right
         // The compiler changes `left || right` to `if left then true else right`.
-        | IfThenElse(left, Const(value, _), right) when
-            not result
-            && value.Equals true
-            ->
+        | IfThenElse(left, Boolean true, right) when not result ->
             completeWhen false left
             @ completeWhen false right
         | _ -> []
@@ -134,6 +146,7 @@ module BlockingCalls =
         | NewUnionCase(_, _, items) -> List.collect completeAfter items
         | Call(None, callee, _, _, arguments) when isTaskFunction "WhenAll" callee ->
             List.collect completeAfter arguments
+        | PipedCall(items, callee) when isTaskFunction "WhenAll" callee -> completeAfter items
         | _ -> []
 
     /// The result of `Task.WhenAny` is a complete task.
@@ -141,6 +154,7 @@ module BlockingCalls =
         match unwrap operand with
         | BuilderCall(callee, arguments) when bindsOperand callee ->
             List.exists givesCompleteTask arguments
+        | PipedCall(_, callee)
         | Call(None, callee, _, _, _) -> isTaskFunction "WhenAny" callee
         | _ -> false
 
@@ -189,7 +203,7 @@ module BlockingCalls =
 
             match expr with
             | Application(Function(parameter, inner), _, arguments) when
-                parameter.CompiledName = "builder@"
+                isBuilder parameter
                 && isAsyncResult expr.Type
                 ->
                 pending.Push(true, complete, inner)

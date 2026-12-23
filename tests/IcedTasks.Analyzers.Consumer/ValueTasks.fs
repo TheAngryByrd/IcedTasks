@@ -931,3 +931,145 @@ let unreachableBranches flag (pending: ValueTask<int>) =
     with _ ->
         pending.Result
         |> ignore
+
+let assignmentAfterRead flag (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+
+    pending <-
+        if flag then
+            pending.AsTask()
+            |> ignore
+
+            next ()
+        else
+            pending
+
+    pending.Result
+
+let assignmentInHandler
+    flag
+    (first: ValueTask<int>)
+    (next: unit -> ValueTask<int>)
+    (work: unit -> unit)
+    =
+    let mutable pending = first
+
+    pending <-
+        if flag then
+            try
+                work ()
+                next ()
+            with _ ->
+                pending.AsTask()
+                |> ignore
+
+                next ()
+        else
+            pending
+
+    pending.Result
+
+let assignmentKeepsRead flag (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+
+    pending <-
+        if flag then
+            next ()
+        else
+            pending.AsTask()
+            |> ignore
+
+            pending
+
+    pending.Result // ICED002: pending
+
+let assignmentWithFinalizer (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+    let value = pending.Result
+
+    pending <-
+        try
+            next ()
+        finally
+            pending.AsTask() // ICED002: pending
+            |> ignore
+
+    value
+    + pending.Result
+
+let preservedOrThrows ok (first: ValueTask<int>) =
+    let pending = if ok then first.Preserve() else failwith "closed"
+
+    pending.Result
+    + pending.Result
+
+let preservedAssignment flag (first: ValueTask<int>) (second: ValueTask<int>) =
+    let mutable pending = first.Preserve()
+
+    if flag then
+        pending <- if flag then second.Preserve() else pending
+
+    pending.Result
+    + pending.Result
+
+let replacedInOneBranch flag (first: ValueTask<int>) (second: ValueTask<int>) =
+    let mutable pending = first.Preserve()
+
+    if flag then
+        pending <- second
+
+    pending.Result
+    + pending.Result // ICED002: pending
+
+let pipedRaise flag (error: exn) (pending: ValueTask<int>) =
+    if flag then
+        pending.AsTask()
+        |> ignore
+
+        error
+        |> raise
+
+    pending.Result
+
+let leftPipedRaise flag (error: exn) (pending: ValueTask<int>) =
+    if flag then
+        pending.AsTask()
+        |> ignore
+
+        raise
+        <| error
+
+    pending.Result
+
+let conditionalReceiver flag (pending: ValueTask<int>) (other: ValueTask<int>) =
+    let first = (if flag then pending else other).Result
+
+    first
+    + pending.Result // ICED002: pending
+
+let conditionalConfigured flag (pending: ValueTask<int>) (other: ValueTask<int>) =
+    task {
+        let! first = (if flag then pending else other).ConfigureAwait false
+
+        return
+            first
+            + pending.Result // ICED002: pending, ICED005: Result
+    }
+
+let conditionalState flag (pending: ValueTask<int>) (other: ValueTask<int>) =
+    let isComplete = (if flag then pending else other).IsCompleted
+
+    isComplete, pending.Result
+
+let finalizerReadsKeptValue (work: unit -> unit) (first: ValueTask<int>) =
+    let mutable pending = first
+
+    pending <-
+        try
+            work ()
+            pending
+        finally
+            pending.AsTask()
+            |> ignore
+
+    pending.Result // ICED002: pending

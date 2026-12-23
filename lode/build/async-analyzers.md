@@ -9,7 +9,7 @@ The `IcedTasks.Analyzers` package has four rules for async code, in addition to 
 | `ICED004` | `ColdTasks.fs` | Warning | A cold value that `ignore` or `let _ =` discards |
 | `ICED005` | `BlockingCalls.fs` | Warning | A blocking call in a computation expression that makes a task-like value |
 
-`TypedTree.fs` has the shared parts: the list of bodies, the type checks, and the `BuilderCall` pattern. FSharp.Compiler.Service converts an expression when code reads it, and the conversion throws for `use pointer = fixed data`. `bodies` thus reads each body completely first and skips a body that throws. `TailCalls.fs` uses the same check.
+`TypedTree.fs` has the shared parts: the list of bodies, the type checks, and the `BuilderCall` and `PipeRight` patterns. FSharp.Compiler.Service converts an expression when code reads it, and the conversion throws for `use pointer = fixed data`. `bodies` thus reads each body completely first and skips a body that throws. `TailCalls.fs` uses the same check.
 
 ## Typed-tree shapes
 
@@ -18,6 +18,7 @@ The `IcedTasks.Analyzers` package has four rules for async code, in addition to 
 - An extension member has a compiled name with a prefix, such as `TaskBuilderBase.Bind`.
 - The range of a `Bind` call is the code after the bind. Report the range of the operand.
 - `value |> ignore` becomes a lambda with a parameter that the compiler generates. The rule reports the range of `ignore`.
+- `operand |> callee` becomes `op_PipeRight operand (fun parameter -> callee parameter)`. Use `PipeRight`, and check that the call receives the parameter.
 - `items |> List.map f` becomes `let mapping = f in fun list -> List.map mapping list`. The compiler generates the name `mapping`.
 - `left && right` becomes `if left then right else false`, and `left || right` becomes `if left then true else right`.
 - `while!` puts its operand in the tree two times. `inspectBodies` keeps one diagnostic for each range.
@@ -55,7 +56,8 @@ flowchart TD
 - `savedStates` holds the state of each open construct. `MergeSaved` joins the current state into it, and `RestoreSaved` continues from it. Branches, loops, and handlers all use these two steps, because a branch, a loop body, and a handler can be skipped.
 - An exception can occur at each point of a `try` body. `ReachedConsumed` and `ReachedPreserved` combine the states at all points, and a handler or a finalizer starts from them. The walk visits a finalizer one time if the exit of the body has the same state. If not, it visits the finalizer for each of the two states.
 - A call such as `raise` makes the state unreachable, and `join` ignores an unreachable state. The walk skips each expression in an unreachable state. A computation puts the exception in its task, so `LeaveComputation` continues from the reached states.
-- An assignment such as `value <- if flag then other else value` can keep the old value, so it does not clear the consumption.
+- An assignment such as `value <- if flag then other else value` can keep the old value. `State.Source` thus holds the facts about the assigned value on each path. The expressions that give the value set it, `join` combines it, and `Bind` copies it to the symbol after the branches join. `RestoreSource` keeps it through a finalizer.
+- The compiler copies a struct receiver, for example in `(if flag then first else second).Result`. `consumesCopy` counts a consumption of the copy as a consumption of the initial value.
 - `ConfigureAwait` passes the consumption through: only an await or `GetAwaiter` of its result consumes the value.
 - A function that `Return` or `Yield` receives is a result and not a continuation, so the walk isolates it.
 

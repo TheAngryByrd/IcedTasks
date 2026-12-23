@@ -21,8 +21,7 @@ module CancellationTokens =
         let ty = symbol.FullType.StripAbbreviations()
 
         isCancellationToken ty
-        || (ty.HasTypeDefinition
-            && ty.TypeDefinition.TryFullName = Some "Microsoft.FSharp.Core.FSharpOption`1"
+        || (hasName "Microsoft.FSharp.Core.FSharpOption`1" ty
             && isCancellationToken ty.GenericArguments[0])
 
     let private tokenName (symbol: Symbol) =

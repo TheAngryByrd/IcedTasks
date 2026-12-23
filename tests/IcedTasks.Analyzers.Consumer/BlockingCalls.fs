@@ -317,3 +317,83 @@ let customContinueWith (custom: Custom) (work: Task<int>) =
     task {
         return custom.ContinueWith((fun value -> value.Result), work) // ICED005: Result
     }
+
+let pipes (first: Task<int>) (second: Task<int>) =
+    task {
+        let! winner =
+            [|
+                first
+                second
+            |]
+            |> Task.WhenAny
+
+        let! _ =
+            [|
+                first
+                second
+            |]
+            |> Task.WhenAll
+
+        return
+            winner.Result
+            + first.Result
+            + second.Result
+    }
+
+let pipedWhenAny (first: Task<int>) (second: Task<int>) =
+    task {
+        let! _ =
+            [
+                first
+                second
+            ]
+            |> Task.WhenAny
+
+        return first.Result // ICED005: Result
+    }
+
+let pipedLambda (first: Task<int>) (second: Task<int>) =
+    async {
+        let! _ =
+            first
+            |> (fun value -> Async.AwaitTask(Task.WhenAny(value, second)))
+
+        return first.Result // ICED005: Result
+    }
+
+let comparedWithBoolean (first: Task<int>) (second: Task<int>) =
+    task {
+        let a = if first.IsCompleted = true then first.Result else 0
+
+        let b =
+            if
+                second.IsCompletedSuccessfully
+                <> false
+            then
+                second.Result
+            else
+                0
+
+        let c = if false = first.IsCompleted then 0 else first.Result
+        let d = if first.IsCompleted = false then first.Result else 0 // ICED005: Result
+
+        return
+            a
+            + b
+            + c
+            + d
+    }
+
+type Comparer() =
+    static member ReferenceEquals(left: Task<int>, right: Task<int>) =
+        left.AsyncState = right.AsyncState
+
+let customEquality (first: Task<int>) (second: Task<int>) =
+    task {
+        let! winner = Task.WhenAny(first, second)
+
+        if Comparer.ReferenceEquals(winner, first) then
+            return first.Result // ICED005: Result
+        else
+            return 0
+    }

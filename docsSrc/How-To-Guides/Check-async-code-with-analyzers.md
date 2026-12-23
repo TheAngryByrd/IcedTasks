@@ -66,7 +66,8 @@ The rule also reports a consumption in a loop if the value comes from outside th
 - The rule does not know how many times a loop runs. It also reports a loop that always stops after the first consumption.
 - The rule does not check a `mutable` value for repeated consumption by a loop.
 - The rule does not compare conditions. It reports a consumption in `if flag` and another in a later `if not flag`.
-- The rule knows that `raise`, `reraise`, `failwith`, `invalidArg`, `invalidOp`, and `nullArg` do not return. It does not know this about other functions, such as `failwithf`.
+- The rule knows that `raise`, `reraise`, `failwith`, `invalidArg`, `invalidOp`, and `nullArg` do not return. It does not know this about other functions, such as `failwithf`, or about a computation that throws, such as `do! task { failwith "closed" }`.
+- The rule can miss a repeated consumption if a `finally` block consumes a `mutable` value and then replaces it, and the `try` block returns the initial value.
 
 ## ICED003: a token does not reach an Async
 
@@ -108,6 +109,7 @@ The level is `Info`, because some code ignores the token intentionally. For exam
 
 - The rule reports only an `Async`. It does not report a .NET method that has an overload with a token.
 - The rule needs a `CancellationToken` parameter of the function, or of a function around it. It ignores a token in a field or in a local value.
+- If a function has a tuple parameter such as `(pair: int * CancellationToken)`, the rule always finds the token. In a local function or a lambda, it finds the token only if the code takes the tuple apart.
 - The rule does not know how the code made the `Async`. It also reports an `Async` that already uses the token, for example `Async.AwaitTask (load ct)`.
 
 ## ICED004: the code ignores a cold task
@@ -190,5 +192,6 @@ The rule also accepts `Wait 0`, because this call does not wait.
 - The rule does not follow a value through a field or a collection. After `let! _ = Task.WhenAll items`, it reports `.Result` of an element of `items`.
 - An `if` or a `try` around an await ends its effect. The rule reports `.Result` after `if not work.IsCompleted then do! work`.
 - The rule does not read a check in a `match`, in a `while` condition, or of the `Status` property.
+- A comparison with the other task has no effect. After `let! winner = Task.WhenAny(work, timeout)`, the rule reports `work.Result` in the `else` branch of `if obj.ReferenceEquals(winner, timeout)`. Compare `winner` with `work`.
 - A `mutable` value never counts as complete after an await or a check, because an assignment can replace it.
 - The rule reports `Task.WaitAll` and `Task.WaitAny` also if all tasks are complete, and it reports `Wait TimeSpan.Zero`.
