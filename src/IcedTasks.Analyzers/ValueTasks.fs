@@ -48,6 +48,11 @@ module ValueTasks =
         /// The code can run later, or never. Its consumptions do not affect the code after it.
         | Isolate of Step list
         | Restore of State
+        | SaveState
+        /// An exception can occur before or after each step of the `try` body.
+        | EnterHandler
+        /// The code after a skipped loop or handler starts from the saved state.
+        | JoinSaved
 
     let rec private isPreserved expr =
         match expr with
@@ -69,8 +74,7 @@ module ValueTasks =
         | "get_Result"
         | "AsTask"
         | "GetAwaiter"
-        | "Preserve"
-        | "ConfigureAwait" -> true
+        | "Preserve" -> true
         | _ -> false
 
     /// `Seq.delay` and `Map.change` call their function one time.
@@ -110,6 +114,7 @@ module ValueTasks =
         let pending = Stack<Step>()
         // Each open `match` has the state at each of its targets.
         let targetStates = Stack<Dictionary<int, State>>()
+        let savedStates = Stack<State>()
 
         let push steps =
             for step in List.rev steps do
@@ -135,6 +140,12 @@ module ValueTasks =
                 pending.Push(Restore state)
                 push steps
             | Restore saved -> state <- saved
+            | SaveState -> savedStates.Push state
+            | EnterHandler ->
+                let start = savedStates.Pop()
+                savedStates.Push state
+                state <- join start state
+            | JoinSaved -> state <- join (savedStates.Pop()) state
             | Bind(loops, symbol, preserved) ->
                 if isValueTask symbol.FullType then
                     bindingLoops[symbol] <- loops
@@ -225,8 +236,13 @@ module ValueTasks =
                         Visit(position, rest)
                     ]
                 | Let((symbol, value, _), rest) ->
+                    // The compiler copies a struct before it calls a member.
+                    let isCopy =
+                        symbol.IsCompilerGenerated
+                        && isConfiguredValueTask symbol.FullType
+
                     push [
-                        Visit(at loops, value)
+                        Visit((if isCopy then consumed else at loops), value)
                         Bind(loops, symbol, isPreserved value)
                         Visit(position, rest)
                     ]
@@ -273,16 +289,19 @@ module ValueTasks =
                         | _ -> state
                 | TryWith(body, _, _, _, handler, _, _) ->
                     push [
+                        SaveState
                         Visit(position, body)
+                        EnterHandler
                         Visit(position, handler)
+                        JoinSaved
                     ]
                 | WhileLoop(condition, body, _) ->
-                    push (
-                        visitAll (loops + 1) [
-                            condition
-                            body
-                        ]
-                    )
+                    push [
+                        Visit(at (loops + 1), condition)
+                        SaveState
+                        Visit(at (loops + 1), body)
+                        JoinSaved
+                    ]
                 | FastIntegerForLoop(first, last, body, _, _, _) ->
                     push [
                         yield!
@@ -291,23 +310,51 @@ module ValueTasks =
                                 last
                             ]
 
+                        SaveState
+
                         match body with
                         | Function(parameter, body) -> yield! call (loops + 1) parameter body
                         | _ -> Visit(at (loops + 1), body)
+
+                        JoinSaved
                     ]
                 | BuilderCall(callee, arguments) ->
                     push [
                         for argument in arguments do
                             match memberName callee, argument with
-                            | ("While" | "For"), Function(parameter, body) ->
+                            | "While", Function(parameter, condition) ->
+                                yield! call (loops + 1) parameter condition
+                            | "For", Function(parameter, body) ->
+                                SaveState
                                 yield! call (loops + 1) parameter body
-                            | "While", _ -> Visit(at (loops + 1), argument)
+                                JoinSaved
+                            | "While", _ ->
+                                SaveState
+                                Visit(at (loops + 1), argument)
+                                JoinSaved
+                            | "TryWith", Function(parameter, handler) ->
+                                EnterHandler
+                                yield! call loops parameter handler
+                                JoinSaved
+                            | "TryWith", _ ->
+                                SaveState
+                                Visit(at loops, argument)
+                            | ("Return" | "Yield"), _ -> Visit(at loops, argument)
                             | _, Function(parameter, body) -> yield! call loops parameter body
                             | _ when bindsOperand callee -> Visit(consumed, argument)
                             | _ -> Visit(at loops, argument)
                     ]
                 | Call(Some instance, callee, _, _, arguments) when
                     isValueTask instance.Type
+                    && memberName callee = "ConfigureAwait"
+                    ->
+                    push [
+                        Visit(position, instance)
+                        yield! visitAll loops arguments
+                    ]
+                | Call(Some instance, callee, _, _, arguments) when
+                    (isValueTask instance.Type
+                     || isConfiguredValueTask instance.Type)
                     && consumesInstance callee
                     ->
                     push [

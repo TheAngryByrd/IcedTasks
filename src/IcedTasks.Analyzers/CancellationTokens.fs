@@ -81,7 +81,8 @@ module CancellationTokens =
 
                 for argument in arguments do
                     match memberName callee, argument with
-                    | ("Return" | "Yield"), _ -> visit [ argument ]
+                    | ("Return" | "Yield" | "Source" | "ReturnFrom" | "ReturnFromFinal"), _ ->
+                        visit [ argument ]
                     // The parameter of a continuation is the result of a bind, or a loop value.
                     | _, Function(_, continuation) -> visit [ continuation ]
                     | _ -> visit [ argument ]

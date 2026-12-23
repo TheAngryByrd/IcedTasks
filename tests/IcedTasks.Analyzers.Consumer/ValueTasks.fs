@@ -467,3 +467,139 @@ let constructorArgument (pending: ValueTask<int>) =
 
     wrapper.Value
     + pending.Result // ICED002: pending
+
+let discardedConfiguration (pending: ValueTask<int>) =
+    let _ = pending.ConfigureAwait false
+    pending.AsTask()
+
+let configuredTwice (pending: ValueTask<int>) =
+    task {
+        let! first = pending.ConfigureAwait false
+        let! second = pending.ConfigureAwait false // ICED002: pending
+
+        return
+            first
+            + second
+    }
+
+let configuredAwaiter (pending: ValueTask<int>) =
+    let first = pending.ConfigureAwait(false).GetAwaiter().GetResult()
+
+    first
+    + pending.Result // ICED002: pending
+
+let assignedInHandler (first: ValueTask<int>) (second: ValueTask<int>) =
+    let mutable pending = first
+
+    try
+        pending.Result
+        |> ignore
+    with _ ->
+        pending <- second
+
+    pending.Result // ICED002: pending
+
+let assignedInBuilderHandler (first: ValueTask<int>) (second: ValueTask<int>) =
+    task {
+        let mutable pending = first
+
+        try
+            let! _ = pending
+            ()
+        with _ ->
+            pending <- second
+
+        return! pending // ICED002: pending
+    }
+
+let assignedOnBothPaths (first: ValueTask<int>) (second: ValueTask<int>) =
+    let mutable pending = first
+
+    try
+        pending.Result
+        |> ignore
+
+        pending <- second
+    with _ ->
+        pending <- second
+
+    pending.Result
+
+let assignedInWhile count (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+    let mutable index = 0
+    let value = pending.Result
+
+    while index < count do
+        pending <- next ()
+        index <- index + 1
+
+    value
+    + pending.Result // ICED002: pending
+
+let assignedInFor count (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+    let value = pending.Result
+
+    for _ in 1..count do
+        pending <- next ()
+
+    value
+    + pending.Result // ICED002: pending
+
+let assignedInBuilderWhile count (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    task {
+        let mutable pending = first
+        let mutable index = 0
+        let! value = pending
+
+        while index < count do
+            pending <- next ()
+            index <- index + 1
+
+        let! last = pending // ICED002: pending
+
+        return
+            value
+            + last
+    }
+
+let assignedAfterEachRead count (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+    let mutable total = 0
+
+    for _ in 1..count do
+        total <-
+            total
+            + pending.Result
+
+        pending <- next ()
+
+    total
+    + pending.Result
+
+let returnedReader (pending: ValueTask<int>) =
+    let _ = task { return fun () -> pending.Result } // ICED005: Result
+    pending.Result
+
+let assignmentCanFail (first: ValueTask<int>) (next: unit -> ValueTask<int>) =
+    let mutable pending = first
+    let value = pending.Result
+
+    try
+        pending <- next ()
+        value
+    with _ ->
+        pending.Result // ICED002: pending
+
+let consumedInBuilderHandler (first: Task<int>) (pending: ValueTask<int>) =
+    task {
+        try
+            let! _ = first
+            ()
+        with _ ->
+            let! _ = pending
+            ()
+
+        return! pending // ICED002: pending
+    }

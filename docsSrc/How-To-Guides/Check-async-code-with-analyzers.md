@@ -55,7 +55,7 @@ let twice (source: unit -> ValueTask<int>) =
     }
 ```
 
-These operations consume the value: `let!`, `do!`, `return!`, `and!`, `.Result`, `.AsTask()`, `.GetAwaiter()`, `.ConfigureAwait()`, and `.Preserve()`. You can consume the result of `.Preserve()` more than one time.
+These operations consume the value: `let!`, `do!`, `return!`, `and!`, `.Result`, `.AsTask()`, `.GetAwaiter()`, and `.Preserve()`. `.ConfigureAwait()` does not consume the value until the code awaits its result. You can consume the result of `.Preserve()` more than one time.
 
 The rule also reports a consumption in a loop if the value comes from outside the loop. A function that you pass to a `List`, `Seq`, `Array`, `Map`, or `Set` function counts as a loop. The rule accepts one consumption in each branch of an `if` or a `match`.
 

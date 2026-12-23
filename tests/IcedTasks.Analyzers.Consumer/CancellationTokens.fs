@@ -200,3 +200,13 @@ let returnedFunction (work: Async<int>) =
                     return! work // ICED003: token
                 }
     }
+
+let boundFunction (work: Async<int>) =
+    cancellableTask {
+        return!
+            (fun (token: CancellationToken) ->
+                task {
+                    return! work // ICED003: token
+                }
+            )
+    }

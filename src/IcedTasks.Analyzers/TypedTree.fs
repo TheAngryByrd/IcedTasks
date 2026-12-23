@@ -89,6 +89,11 @@ module internal TypedTree =
         hasName "System.Threading.Tasks.ValueTask" ty
         || hasName "System.Threading.Tasks.ValueTask`1" ty
 
+    /// The type that `ValueTask.ConfigureAwait` returns.
+    let isConfiguredValueTask ty =
+        hasName "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable" ty
+        || hasName "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1" ty
+
     let private isUnit ty = hasName "Microsoft.FSharp.Core.Unit" ty
 
     /// Matches the function type, because type inference does not always keep the IcedTasks abbreviation.
