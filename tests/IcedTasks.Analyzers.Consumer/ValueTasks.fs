@@ -882,3 +882,52 @@ let tryInFinalizer (pending: ValueTask<int>) (work: unit -> unit) =
         finally
             pending.Result
             |> ignore
+
+let assignedFromHandler (first: ValueTask<int>) (source: unit -> ValueTask<int>) =
+    let mutable pending = first
+    let value = pending.Result
+
+    pending <-
+        try
+            source ()
+        with _ ->
+            pending
+
+    value
+    + pending.Result // ICED002: pending
+
+let assignedFromTryFinally (first: ValueTask<int>) (work: unit -> unit) =
+    let mutable pending = first
+    let value = pending.Result
+
+    pending <-
+        try
+            pending
+        finally
+            work ()
+
+    value
+    + pending.Result // ICED002: pending
+
+let unreachableRead (pending: ValueTask<int>) =
+    try
+        failwith "stop"
+
+        pending.AsTask()
+        |> ignore
+    with _ ->
+        pending.Result
+        |> ignore
+
+let unreachableBranches flag (pending: ValueTask<int>) =
+    try
+        if flag then failwith "first" else failwith "second"
+
+        match flag with
+        | true ->
+            pending.Result
+            |> ignore
+        | false -> ()
+    with _ ->
+        pending.Result
+        |> ignore

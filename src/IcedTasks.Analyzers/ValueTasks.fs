@@ -85,26 +85,41 @@ module ValueTasks =
         /// A computation puts an exception in its task, so the code after the computation runs.
         | LeaveComputation
 
-    let rec private isPreserved expr =
+    /// Gets each expression that can give the value of the expression.
+    let rec private results expr =
         match expr with
-        | IfThenElse(_, left, right) ->
-            isPreserved left
-            && isPreserved right
+        | IfThenElse(_, left, right)
+        | TryWith(left, _, _, _, right, _, _) ->
+            results left
+            @ results right
         | DecisionTree(_, targets) ->
             targets
-            |> List.forall (fun (_, target) -> isPreserved target)
-        | TryWith(body, _, _, _, handler, _, _) ->
-            isPreserved body
-            && isPreserved handler
+            |> List.collect (fun (_, target) -> results target)
         | DebugPoint(_, inner)
+        | Coerce(_, inner)
         | TryFinally(inner, _, _, _)
         | LetRec(_, inner)
         | Sequential(_, inner)
-        | Let(_, inner) -> isPreserved inner
-        | Call(Some instance, callee, _, _, _) ->
-            isValueTask instance.Type
-            && memberName callee = "Preserve"
-        | _ -> false
+        | Let(_, inner) -> results inner
+        | _ -> [ expr ]
+
+    let private isPreserved expr =
+        results expr
+        |> List.forall (
+            function
+            | Call(Some instance, callee, _, _, _) ->
+                isValueTask instance.Type
+                && memberName callee = "Preserve"
+            | _ -> false
+        )
+
+    let private canReturn (symbol: Symbol) expr =
+        results expr
+        |> List.exists (
+            function
+            | Value value -> value = symbol
+            | _ -> false
+        )
 
     let private consumesInstance callee =
         match memberName callee with
@@ -141,21 +156,6 @@ module ValueTasks =
            | "invalidOp"
            | "nullArg" -> true
            | _ -> false
-
-    let rec private canReturn (symbol: Symbol) expr =
-        match expr with
-        | Value value -> value = symbol
-        | IfThenElse(_, left, right) ->
-            canReturn symbol left
-            || canReturn symbol right
-        | DecisionTree(_, targets) ->
-            targets
-            |> List.exists (fun (_, target) -> canReturn symbol target)
-        | DebugPoint(_, inner)
-        | Coerce(_, inner)
-        | Sequential(_, inner)
-        | Let(_, inner) -> canReturn symbol inner
-        | _ -> false
 
     let private warning (symbol: Symbol) range = {
         Type = "ValueTask consumption"
@@ -219,6 +219,9 @@ module ValueTasks =
 
         while pending.Count > 0 do
             match pending.Pop() with
+            | Visit _
+            | Bind _
+            | Unpreserve _ when state.IsUnreachable -> ()
             | Isolate steps ->
                 pending.Push(Restore state)
                 push steps

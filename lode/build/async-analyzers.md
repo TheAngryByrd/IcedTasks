@@ -54,7 +54,7 @@ flowchart TD
 - The state has the consumed values and the values from `Preserve()`, which permit more than one consumption. An assignment to a `mutable` value replaces both facts. The loop check ignores `mutable` values.
 - `savedStates` holds the state of each open construct. `MergeSaved` joins the current state into it, and `RestoreSaved` continues from it. Branches, loops, and handlers all use these two steps, because a branch, a loop body, and a handler can be skipped.
 - An exception can occur at each point of a `try` body. `ReachedConsumed` and `ReachedPreserved` combine the states at all points, and a handler or a finalizer starts from them. The walk visits a finalizer one time if the exit of the body has the same state. If not, it visits the finalizer for each of the two states.
-- A call such as `raise` makes the state unreachable, and `join` ignores an unreachable state. A computation puts the exception in its task, so `LeaveComputation` continues from the reached states.
+- A call such as `raise` makes the state unreachable, and `join` ignores an unreachable state. The walk skips each expression in an unreachable state. A computation puts the exception in its task, so `LeaveComputation` continues from the reached states.
 - An assignment such as `value <- if flag then other else value` can keep the old value, so it does not clear the consumption.
 - `ConfigureAwait` passes the consumption through: only an await or `GetAwaiter` of its result consumes the value.
 - A function that `Return` or `Yield` receives is a result and not a continuation, so the walk isolates it.
