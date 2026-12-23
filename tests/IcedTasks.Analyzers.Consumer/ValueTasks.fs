@@ -728,3 +728,18 @@ let preservedInTry (first: ValueTask<int>) =
 
     pending.Result
     + pending.Result
+
+let preservedAssignmentFails
+    (first: ValueTask<int>)
+    (second: ValueTask<int>)
+    (next: unit -> ValueTask<int>)
+    =
+    let mutable pending = first.Preserve()
+
+    try
+        pending <- second
+        let value = pending.Result
+        pending <- next().Preserve()
+        value
+    with _ ->
+        pending.Result // ICED002: pending

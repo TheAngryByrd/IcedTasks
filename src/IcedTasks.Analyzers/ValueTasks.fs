@@ -175,6 +175,7 @@ module ValueTasks =
                 state <- {
                     handlerStart with
                         Consumed = handlerStart.Consumed.Union state.ConsumedInTry
+                        Preserved = handlerStart.Preserved.Except state.ConsumedInTry
                 }
             | RestoreSaved -> state <- savedStates.Pop()
             | JoinSaved -> state <- join (savedStates.Pop()) state
